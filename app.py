@@ -5,7 +5,9 @@ import pandas as pd
 
 from compare import (
     SHEET_NAME,
+    build_aligned_preview,
     compare_positional,
+    kept_timetables,
     load_timetable,
 )
 
@@ -111,6 +113,21 @@ def _carregar_timetable_cache(conteudo: bytes, sheet_name: str):
     )
 
 
+@st.cache_data(show_spinner="Lendo aba FROTA...")
+def _carregar_frota_cache(conteudo: bytes):
+    """Aba FROTA (sem cabeçalho) do arquivo novo.
+
+    Cachead pelos bytes do arquivo: sem isso, o Excel inteiro era
+    reparsed a CADA interação da página (zoom, clique numa célula
+    da prévia), deixando a navegação lenta para arquivos grandes.
+    """
+    return pd.read_excel(
+        io.BytesIO(conteudo),
+        sheet_name="FROTA",
+        header=None,
+    )
+
+
 file_old.seek(0)
 file_new.seek(0)
 
@@ -129,10 +146,8 @@ try:
     # A aba FROTA também vem do arquivo novo.
     # Não alteramos df_new: ele continua sendo a TIMETABLE usada
     # na comparação e na prévia.
-    df_FROTA = pd.read_excel(
-        io.BytesIO(file_new.getvalue()),
-        sheet_name="FROTA",
-        header=None,
+    df_FROTA = _carregar_frota_cache(
+        file_new.getvalue(),
     )
 
 except Exception as exc:
@@ -170,14 +185,14 @@ def normalize_column_name(name):
 
 # ============================================================
 
-def destacar_diferencas_novo(df, result):
+def destacar_diferencas_novo(df, result, kinds=None):
     """
     Destaca diferenças somente no arquivo NOVO.
 
     Cores:
         Amarelo = célula alterada
-        Verde   = célula adicionada
-        Vermelho = célula removida
+        Verde   = célula adicionada / linha nova
+        Vermelho = célula removida / linha excluída (alinhada)
     """
 
     df_view = df.copy()
@@ -188,59 +203,73 @@ def destacar_diferencas_novo(df, result):
         columns=df_view.columns
     )
 
+    new_to_preview = {}
+    old_to_preview = {}
+    if result.alignment:
+        for preview_i, (kind, old_idx, new_idx) in enumerate(result.alignment):
+            if new_idx is not None:
+                new_to_preview[new_idx] = preview_i
+            if old_idx is not None:
+                old_to_preview[old_idx] = preview_i
+
+    def _pintar(linha, coluna, css):
+        if linha in df_view.index and coluna in df_view.columns:
+            estilos.loc[linha, coluna] = css
+
+    css_alterado = "background-color: #ffb84f;color: #000000;"
+    css_adicionado = "background-color: #4ac58a;color: #000000;"
+    css_removido = "background-color: #d83c61;color: #000000;"
+
     # =========================================
     # CÉLULAS ALTERADAS
     # =========================================
     for change in result.modified:
-        linha = change.row
-        coluna = change.column
-
-        if linha in df_view.index and coluna in df_view.columns:
-            estilos.loc[linha, coluna] = (
-                "background-color: #ffb84f;"
-                "color: #000000;"
-            )
+        linha = new_to_preview.get(change.row, change.row)
+        _pintar(linha, change.column, css_alterado)
 
     # =========================================
     # CÉLULAS ADICIONADAS
     # =========================================
     for change in result.added_cells:
-        linha = change.row
-        coluna = change.column
-
-        if linha in df_view.index and coluna in df_view.columns:
-            estilos.loc[linha, coluna] = (
-                "background-color: #4ac58a;"
-                "color: #000000;"
-            )
+        linha = new_to_preview.get(change.row, change.row)
+        _pintar(linha, change.column, css_adicionado)
 
     # =========================================
     # CÉLULAS REMOVIDAS
     # =========================================
     for change in result.removed_cells:
-        linha = change.row
+        linha = old_to_preview.get(change.row, change.row)
         coluna = change.column
-
-        if linha in df_view.index and coluna in df_view.columns:
-            estilos.loc[linha, coluna] = (
-                "background-color: #d83c61;"
-                "color: #000000;"
-            )
+        if coluna not in df_view.columns:
+            alvo = str(coluna).strip().casefold()
+            for nome in df_view.columns:
+                if str(nome).strip().casefold() == alvo:
+                    coluna = nome
+                    break
+        _pintar(linha, coluna, css_removido)
 
     # =========================================
-    # LINHAS NOVAS
-    #
-    # Como uma linha adicionada pode não possuir
-    # registros em result.added_cells, destacamos
-    # a linha inteira de verde.
+    # LINHAS NOVAS / EXCLUÍDAS (prévia alinhada)
     # =========================================
-    for linha in result.added_rows.index:
-        if linha in df_view.index:
-            for coluna in df_view.columns:
-                estilos.loc[linha, coluna] = (
-                    "background-color: #4ac58a;"
-                    "color: #000000;"
-                )
+    if kinds is not None:
+        for linha, kind in enumerate(kinds):
+            if linha not in df_view.index:
+                continue
+            if kind == "added":
+                for coluna in df_view.columns:
+                    estilos.loc[linha, coluna] = css_adicionado
+            elif kind == "removed":
+                for coluna in df_view.columns:
+                    estilos.loc[linha, coluna] = css_removido
+    else:
+        for _, _, new_idx in (
+            (k, o, n)
+            for k, o, n in result.alignment
+            if k == "added" and n is not None
+        ):
+            if new_idx in df_view.index:
+                for coluna in df_view.columns:
+                    estilos.loc[new_idx, coluna] = css_adicionado
 
     return df_view.style.apply(
         lambda _: estilos,
@@ -269,6 +298,44 @@ def _coluna_correspondente(coluna, origem, destino):
     return None
 
 
+def _montar_mapa_colunas(origem, destino):
+    """Pré-computa a coluna correspondente em `destino` para cada
+    coluna de `origem` (mesmo nome, nome normalizado ou mesma
+    posição).
+
+    Mesmo comportamento de `_coluna_correspondente`, mas calculado
+    UMA VEZ por comparação. Sem isso, cada clique numa célula da
+    prévia refazia esse mapeamento (análise de nomes + busca linear)
+    para sincronizar a seleção na outra planilha.
+    """
+    destino_set = set(destino.columns)
+    dest_norm = {
+        normalize_column_name(n): n
+        for n in destino.columns
+    }
+    destino_list = list(destino.columns)
+    origem_list = list(origem.columns)
+
+    mapa = {}
+
+    for i, col in enumerate(origem_list):
+
+        if col in destino_set:
+            mapa[col] = col
+            continue
+
+        norm = normalize_column_name(col)
+
+        if norm in dest_norm:
+            mapa[col] = dest_norm[norm]
+        elif i < len(destino_list):
+            mapa[col] = destino_list[i]
+        else:
+            mapa[col] = None
+
+    return mapa
+
+
 def _linha_correspondente(linha, origem, destino):
     if linha is None or linha < 0 or linha >= len(origem):
         return None
@@ -279,12 +346,17 @@ def _linha_correspondente(linha, origem, destino):
     return None
 
 
-def _celula_correspondente(celula, origem, destino):
+def _celula_correspondente(celula, origem, destino, col_map=None):
     if not celula or len(celula) != 2:
         return None
 
     linha, coluna = celula[0], celula[1]
-    coluna_dest = _coluna_correspondente(coluna, origem, destino)
+
+    if col_map is not None:
+        coluna_dest = col_map.get(coluna)
+    else:
+        coluna_dest = _coluna_correspondente(coluna, origem, destino)
+
     linha_dest = _linha_correspondente(linha, origem, destino)
 
     if coluna_dest is None or linha_dest is None:
@@ -305,7 +377,13 @@ def _celulas_do_widget(chave_widget):
         return []
 
 
-def _sincronizar_selecao_previa(origem_key, destino_key, origem, destino):
+def _sincronizar_selecao_previa(
+    origem_key,
+    destino_key,
+    origem,
+    destino,
+    col_map=None,
+):
     celulas = _celulas_do_widget(origem_key)
 
     if not celulas:
@@ -318,6 +396,7 @@ def _sincronizar_selecao_previa(origem_key, destino_key, origem, destino):
         celulas[0],
         origem,
         destino,
+        col_map,
     )
 
     st.session_state[destino_key] = {
@@ -368,6 +447,11 @@ if st.button(
         "old_bytes": file_old.getvalue(),
 
         "sheet": sheet,
+
+        # Mapas de coluna pré-calculados (O(1) por clique na prévia).
+        "col_old_to_new": _montar_mapa_colunas(df_old, df_new),
+
+        "col_new_to_old": _montar_mapa_colunas(df_new, df_old),
 
         "version": st.session_state.compare_version,
     }
@@ -747,10 +831,15 @@ with tab_prev:
 
     if gerar:
         try:
-            st.session_state.cenario_bytes = build_cenario_excel(
+            df_kept_new, df_kept_old = kept_timetables(
+                df_old,
                 df_new,
+                result,
+            )
+            st.session_state.cenario_bytes = build_cenario_excel(
+                df_kept_new,
                 frota=df_FROTA,
-                timetable_old=df_old,
+                timetable_old=df_kept_old,
             )
             st.session_state.cenario_error = None
         except Exception as exc:
@@ -781,34 +870,38 @@ with tab_prev:
         #   "Etapa = 1. T.P. = 01:30 se Local (REC.) começa com GR; senão 00:45."
     # )
 
-    old_cfg = {
-        coluna: st.column_config.TextColumn(width=col_width)
-        for coluna in df_old.columns
-    }
-    new_cfg = {
-        coluna: st.column_config.TextColumn(width=col_width)
-        for coluna in df_new.columns
-    }
-
-    left, right = st.columns(2, gap="small")
-
-    # =========================================
-    # ESTILO DO ARQUIVO NOVO (com cache por versão da comparação)
-    #
-    # Montar o Styler percorre célula a célula; sem cache isso
-    # rodava de novo a cada clique de zoom/seleção, mesmo sem a
-    # comparação ter mudado.
-    # =========================================
     style_cache_key = compare["version"]
 
     if st.session_state.get("_style_cache_key") != style_cache_key:
-        st.session_state.df_new_styled = destacar_diferencas_novo(
+        old_aligned, new_aligned, kinds = build_aligned_preview(
+            df_old,
             df_new,
             result,
         )
+        st.session_state.df_old_preview = old_aligned
+        st.session_state.df_new_preview = new_aligned
+        st.session_state.preview_kinds = kinds
+        st.session_state.df_new_styled = destacar_diferencas_novo(
+            new_aligned,
+            result,
+            kinds,
+        )
         st.session_state._style_cache_key = style_cache_key
 
+    old_preview = st.session_state.df_old_preview
+    new_preview = st.session_state.df_new_preview
     df_new_styled = st.session_state.df_new_styled
+
+    old_cfg = {
+        coluna: st.column_config.TextColumn(width=col_width)
+        for coluna in old_preview.columns
+    }
+    new_cfg = {
+        coluna: st.column_config.TextColumn(width=col_width)
+        for coluna in new_preview.columns
+    }
+
+    left, right = st.columns(2, gap="small")
 
     # =========================================
     # ARQUIVO ANTIGO — SEM DESTAQUE
@@ -817,15 +910,16 @@ with tab_prev:
         st.subheader("Antigo")
 
         st.dataframe(
-            df_old,
+            old_preview,
             use_container_width=True,
             hide_index=True,
             key="preview_old",
             on_select=lambda: _sincronizar_selecao_previa(
                 "preview_old",
                 "preview_new",
-                df_old,
-                df_new,
+                old_preview,
+                new_preview,
+                compare.get("col_old_to_new"),
             ),
             selection_mode="single-cell",
             height=table_height,
@@ -847,8 +941,9 @@ with tab_prev:
             on_select=lambda: _sincronizar_selecao_previa(
                 "preview_new",
                 "preview_old",
-                df_new,
-                df_old,
+                new_preview,
+                old_preview,
+                compare.get("col_new_to_old"),
             ),
             selection_mode="single-cell",
             height=table_height,

@@ -17,8 +17,10 @@ Também identifica:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
@@ -442,6 +444,11 @@ class CompareResult:
         default_factory=list
     )
 
+    # Sequência visual do alinhamento: ("match"|"removed"|"added", old_idx, new_idx)
+    alignment: list[tuple[str, int | None, int | None]] = field(
+        default_factory=list
+    )
+
     @property
     def all_cell_changes(self) -> list[CellChange]:
         return (
@@ -561,198 +568,303 @@ def _extra_columns(
 
 
 # ============================================================
-# COMPARAÇÃO POR POSIÇÃO
+# COMPARAÇÃO COM ALINHAMENTO DE LINHAS
 # ============================================================
+
+# Similaridade mínima (0 a 1) para duas linhas serem consideradas "a mesma
+# linha, editada". Abaixo disso, viram uma linha removida + uma adicionada.
+ROW_MATCH_THRESHOLD = 0.3
+
+# Limite de (linhas antigas x linhas novas) por bloco alterado para usar o
+# pareamento por similaridade. Acima disso, cai no pareamento por ordem.
+MAX_BLOCK_CELLS = 4_000_000
+
+
+def _similarity_matrix(
+    old_block: list[tuple],
+    new_block: list[tuple],
+) -> np.ndarray:
+    """
+    Matriz n x m com a similaridade (0 a 1) entre cada linha antiga e cada
+    linha nova: fração de células preenchidas (em pelo menos uma das duas
+    linhas) que são iguais.
+    """
+
+    n, m = len(old_block), len(new_block)
+    k = len(old_block[0]) if n else 0
+
+    if k == 0:
+        return np.ones((n, m))
+
+    vocab: dict[str, int] = {"": 0}
+
+    def encode(rows: list[tuple]) -> np.ndarray:
+        return np.array(
+            [[vocab.setdefault(v, len(vocab)) for v in row] for row in rows],
+            dtype=np.int64,
+        ).reshape(len(rows), k)
+
+    old_codes = encode(old_block)
+    new_codes = encode(new_block)
+
+    equal = np.zeros((n, m))
+    total = np.zeros((n, m))
+
+    for c in range(k):
+        o = old_codes[:, c][:, None]
+        w = new_codes[:, c][None, :]
+        either = (o != 0) | (w != 0)
+        total += either
+        equal += (o == w) & either
+
+    return np.where(total > 0, equal / np.maximum(total, 1), 1.0)
+
+
+def _align_block(
+    sim: np.ndarray,
+    threshold: float = ROW_MATCH_THRESHOLD,
+) -> tuple[
+    list[tuple[int, int]],
+    list[int],
+    list[int],
+    list[tuple[str, int | None, int | None]],
+]:
+    """
+    Alinha duas sequências de linhas maximizando a similaridade total
+    (programação dinâmica, estilo Needleman-Wunsch).
+
+    Retorna (pares, removidas_old, adicionadas_new, ops), índices relativos ao bloco.
+    ops está na ordem visual (topo -> baixo).
+    """
+
+    n, m = sim.shape
+    s = sim.tolist()
+
+    dp = [[0.0] * (m + 1) for _ in range(n + 1)]
+
+    for a in range(1, n + 1):
+        prev = dp[a - 1]
+        row = dp[a]
+        srow = s[a - 1]
+        for b in range(1, m + 1):
+            best = prev[b] if prev[b] >= row[b - 1] else row[b - 1]
+            sc = srow[b - 1]
+            if sc >= threshold:
+                diag = prev[b - 1] + sc
+                if diag > best:
+                    best = diag
+            row[b] = best
+
+    ops: list[tuple[str, int | None, int | None]] = []
+
+    a, b = n, m
+    while a > 0 and b > 0:
+        sc = s[a - 1][b - 1]
+        if sc >= threshold and abs(dp[a][b] - (dp[a - 1][b - 1] + sc)) < 1e-9:
+            ops.append(("match", a - 1, b - 1))
+            a -= 1
+            b -= 1
+        elif abs(dp[a][b] - dp[a - 1][b]) < 1e-9:
+            ops.append(("removed", a - 1, None))
+            a -= 1
+        else:
+            ops.append(("added", None, b - 1))
+            b -= 1
+
+    while a > 0:
+        ops.append(("removed", a - 1, None))
+        a -= 1
+    while b > 0:
+        ops.append(("added", None, b - 1))
+        b -= 1
+
+    ops.reverse()
+
+    pairs = [(i, j) for t, i, j in ops if t == "match" and i is not None and j is not None]
+    removed = [i for t, i, _ in ops if t == "removed" and i is not None]
+    added = [j for t, _, j in ops if t == "added" and j is not None]
+
+    return pairs, removed, added, ops
+
 
 def compare_positional(
     old: pd.DataFrame,
     new: pd.DataFrame,
 ) -> CompareResult:
+    """
+    Compara duas planilhas alinhando as linhas (como um diff).
 
-    old = old.copy()
-    new = new.copy()
+    Se uma linha for removida/inserida no meio da planilha, as demais
+    linhas continuam casando corretamente, em vez de tudo "deslocar".
 
-    old_only_cols, new_only_cols = _extra_columns(
-        old,
-        new,
-    )
+    Convenção dos índices (base 0) nos resultados:
+    - células alteradas/adicionadas: índice da linha no arquivo NOVO
+    - células removidas: índice da linha no arquivo ANTIGO
+    - added_rows / removed_rows: "_linha_excel" segue a mesma regra
+    """
 
-    old_map = {
-        _normalize_column_name(c): c
-        for c in old.columns
-    }
+    old = old.reset_index(drop=True)
+    new = new.reset_index(drop=True)
 
-    new_map = {
-        _normalize_column_name(c): c
-        for c in new.columns
-    }
+    old_only_cols, new_only_cols = _extra_columns(old, new)
 
-    shared_normalized = [
-        key
+    old_map = {_normalize_column_name(c): c for c in old.columns}
+    new_map = {_normalize_column_name(c): c for c in new.columns}
+
+    shared = [
+        (old_map[key], new_map[key])
         for key in old_map
         if key in new_map
     ]
 
-    shared = [
-        (
-            old_map[key],
-            new_map[key],
+    # --------------------------------------------------------
+    # 1) Linhas como tuplas de texto (apenas colunas em comum)
+    # --------------------------------------------------------
+
+    if shared:
+        old_rows = list(
+            zip(*[old[oc].map(_cell_str).tolist() for oc, _ in shared])
         )
-        for key in shared_normalized
-    ]
+        new_rows = list(
+            zip(*[new[nc].map(_cell_str).tolist() for _, nc in shared])
+        )
+    else:
+        old_rows = [()] * len(old)
+        new_rows = [()] * len(new)
 
     # --------------------------------------------------------
-    # LINHAS
+    # 2) Alinhamento das linhas
     # --------------------------------------------------------
 
-    min_rows = min(
-        len(old),
-        len(new),
-    )
+    matcher = SequenceMatcher(None, old_rows, new_rows, autojunk=False)
+
+    alignment: list[tuple[str, int | None, int | None]] = []
+    matched_pairs: list[tuple[int, int]] = []   # (idx_old, idx_new)
+    diff_pairs: list[tuple[int, int]] = []      # pares que precisam de comparação célula a célula
+    removed_idx: list[int] = []
+    added_idx: list[int] = []
+
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+
+        if tag == "equal":
+            for i, j in zip(range(i1, i2), range(j1, j2)):
+                alignment.append(("match", i, j))
+                matched_pairs.append((i, j))
+
+        elif tag == "delete":
+            for i in range(i1, i2):
+                alignment.append(("removed", i, None))
+                removed_idx.append(i)
+
+        elif tag == "insert":
+            for j in range(j1, j2):
+                alignment.append(("added", None, j))
+                added_idx.append(j)
+
+        else:  # replace
+            n_old, n_new = i2 - i1, j2 - j1
+
+            if shared and n_old * n_new <= MAX_BLOCK_CELLS:
+                # Pareia por similaridade: sobrevive a renumeração, linhas
+                # removidas/inseridas dentro do bloco, etc.
+                sim = _similarity_matrix(old_rows[i1:i2], new_rows[j1:j2])
+                rel_pairs, rel_removed, rel_added, rel_ops = _align_block(sim)
+
+                pairs = [(i1 + a, j1 + b) for a, b in rel_pairs]
+                removed_idx.extend(i1 + a for a in rel_removed)
+                added_idx.extend(j1 + b for b in rel_added)
+                for t, a, b in rel_ops:
+                    alignment.append((
+                        t,
+                        i1 + a if a is not None else None,
+                        j1 + b if b is not None else None,
+                    ))
+            else:
+                n = min(n_old, n_new)
+                pairs = list(zip(range(i1, i1 + n), range(j1, j1 + n)))
+                removed_idx.extend(range(i1 + n, i2))
+                added_idx.extend(range(j1 + n, j2))
+                for k in range(n):
+                    alignment.append(("match", i1 + k, j1 + k))
+                for i in range(i1 + n, i2):
+                    alignment.append(("removed", i, None))
+                for j in range(j1 + n, j2):
+                    alignment.append(("added", None, j))
+
+            matched_pairs.extend(pairs)
+            diff_pairs.extend(pairs)
+
+    # --------------------------------------------------------
+    # 3) Linhas adicionadas / removidas
+    # --------------------------------------------------------
 
     added_rows = pd.DataFrame()
-
-    if len(new) > len(old):
-        added_rows = new.iloc[len(old):].copy()
-
-        added_rows.insert(
-            0,
-            "_linha_excel",
-            range(
-                len(old) + 1,
-                len(new) + 1,
-            ),
-        )
+    if added_idx:
+        added_rows = new.iloc[added_idx].copy()
+        added_rows.insert(0, "_linha_excel", [j + 1 for j in added_idx])
 
     removed_rows = pd.DataFrame()
-
-    if len(old) > len(new):
-        removed_rows = old.iloc[len(new):].copy()
-
-        removed_rows.insert(
-            0,
-            "_linha_excel",
-            range(
-                len(new) + 1,
-                len(old) + 1,
-            ),
-        )
+    if removed_idx:
+        removed_rows = old.iloc[removed_idx].copy()
+        removed_rows.insert(0, "_linha_excel", [i + 1 for i in removed_idx])
 
     modified: list[CellChange] = []
     added_cells: list[CellChange] = []
     removed_cells: list[CellChange] = []
 
     # --------------------------------------------------------
-    # COLUNAS EM COMUM
+    # 4) Células das linhas pareadas com diferença (replace)
     # --------------------------------------------------------
 
-    for row_idx in range(min_rows):
+    for i, j in diff_pairs:
+        for k, (old_col, new_col) in enumerate(shared):
 
-        for old_col, new_col in shared:
-
-            old_value = _cell_str(
-                old.iloc[row_idx][old_col]
-            )
-
-            new_value = _cell_str(
-                new.iloc[row_idx][new_col]
-            )
+            old_value = old_rows[i][k]
+            new_value = new_rows[j][k]
 
             if old_value == new_value:
                 continue
 
             if old_value == "" and new_value != "":
                 added_cells.append(
-                    CellChange(
-                        row=row_idx,
-                        column=new_col,
-                        old=old_value,
-                        new=new_value,
-                        change_type="adicionada",
-                    )
+                    CellChange(j, new_col, old_value, new_value, "adicionada")
                 )
-
             elif old_value != "" and new_value == "":
                 removed_cells.append(
-                    CellChange(
-                        row=row_idx,
-                        column=old_col,
-                        old=old_value,
-                        new=new_value,
-                        change_type="removida",
-                    )
+                    CellChange(i, old_col, old_value, new_value, "removida")
                 )
-
             else:
                 modified.append(
-                    CellChange(
-                        row=row_idx,
-                        column=new_col,
-                        old=old_value,
-                        new=new_value,
-                        change_type="alterada",
-                    )
+                    CellChange(j, new_col, old_value, new_value, "alterada")
                 )
 
     # --------------------------------------------------------
-    # COLUNAS NOVAS
+    # 5) Colunas exclusivas (somente em linhas pareadas)
     # --------------------------------------------------------
 
-    for key in new_map:
-
+    for key, new_col in new_map.items():
         if key in old_map:
             continue
 
-        new_col = new_map[key]
+        values = new[new_col].map(_cell_str).tolist()
 
-        for row_idx in range(min_rows):
-
-            new_value = _cell_str(
-                new.iloc[row_idx][new_col]
-            )
-
-            if new_value == "":
-                continue
-
-            added_cells.append(
-                CellChange(
-                    row=row_idx,
-                    column=new_col,
-                    old="",
-                    new=new_value,
-                    change_type="adicionada",
+        for _, j in matched_pairs:
+            if values[j] != "":
+                added_cells.append(
+                    CellChange(j, new_col, "", values[j], "adicionada")
                 )
-            )
 
-    # --------------------------------------------------------
-    # COLUNAS REMOVIDAS
-    # --------------------------------------------------------
-
-    for key in old_map:
-
+    for key, old_col in old_map.items():
         if key in new_map:
             continue
 
-        old_col = old_map[key]
+        values = old[old_col].map(_cell_str).tolist()
 
-        for row_idx in range(min_rows):
-
-            old_value = _cell_str(
-                old.iloc[row_idx][old_col]
-            )
-
-            if old_value == "":
-                continue
-
-            removed_cells.append(
-                CellChange(
-                    row=row_idx,
-                    column=old_col,
-                    old=old_value,
-                    new="",
-                    change_type="removida",
+        for i, _ in matched_pairs:
+            if values[i] != "":
+                removed_cells.append(
+                    CellChange(i, old_col, values[i], "", "removida")
                 )
-            )
 
     return CompareResult(
         added_rows=added_rows.reset_index(drop=True),
@@ -762,4 +874,96 @@ def compare_positional(
         removed_cells=removed_cells,
         extra_columns_old=old_only_cols,
         extra_columns_new=new_only_cols,
+        alignment=alignment,
+    )
+
+
+def kept_timetables(
+    old: pd.DataFrame,
+    new: pd.DataFrame,
+    result: CompareResult,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Linhas mantidas (pareadas) na ordem da comparação.
+
+    Retorna (novo_mantido, antigo_alinhado): o antigo fica na mesma
+    posição do novo, para Serviço/Empresa por posição no cenário.
+    """
+
+    pairs = [
+        (i, j)
+        for kind, i, j in result.alignment
+        if kind == "match" and i is not None and j is not None
+    ]
+    if not pairs:
+        return new.iloc[0:0].copy(), old.iloc[0:0].copy()
+
+    new_idx = [j for _, j in pairs]
+    old_idx = [i for i, _ in pairs]
+    return (
+        new.iloc[new_idx].reset_index(drop=True),
+        old.iloc[old_idx].reset_index(drop=True),
+    )
+
+
+def _project_row(
+    row: pd.Series,
+    source_columns: pd.Index,
+    target_columns: pd.Index,
+) -> dict[str, Any]:
+    source_map = {
+        _normalize_column_name(col): col
+        for col in source_columns
+    }
+    projected: dict[str, Any] = {}
+    for target in target_columns:
+        source = source_map.get(_normalize_column_name(target))
+        projected[target] = row[source] if source is not None else ""
+    return projected
+
+
+def build_aligned_preview(
+    old: pd.DataFrame,
+    new: pd.DataFrame,
+    result: CompareResult,
+) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
+    """Monta as duas prévias com o mesmo número de linhas.
+
+    Linhas excluídas do novo entram na prévia Nova (conteúdo do antigo)
+    para ficar na mesma posição da prévia Antiga.
+    """
+
+    old = old.reset_index(drop=True)
+    new = new.reset_index(drop=True)
+
+    alignment = result.alignment
+    if not alignment:
+        return old, new, ["match"] * max(len(old), len(new))
+
+    old_rows: list[dict[str, Any]] = []
+    new_rows: list[dict[str, Any]] = []
+    kinds: list[str] = []
+
+    empty_old = {col: "" for col in old.columns}
+    empty_new = {col: "" for col in new.columns}
+
+    for kind, old_idx, new_idx in alignment:
+        kinds.append(kind)
+
+        if kind == "match":
+            old_rows.append(old.iloc[old_idx].to_dict())
+            new_rows.append(new.iloc[new_idx].to_dict())
+        elif kind == "removed":
+            old_row = old.iloc[old_idx]
+            old_rows.append(old_row.to_dict())
+            new_rows.append(
+                _project_row(old_row, old.columns, new.columns)
+            )
+        else:  # added
+            old_rows.append(dict(empty_old))
+            new_rows.append(new.iloc[new_idx].to_dict())
+
+    return (
+        pd.DataFrame(old_rows, columns=old.columns),
+        pd.DataFrame(new_rows, columns=new.columns),
+        kinds,
     )

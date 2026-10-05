@@ -137,3 +137,63 @@ def test_cenario_etapa_and_tp_by_local_rec(tmp_path):
     assert ws["D4"].value == dt_time(0, 45)
     assert ws["E3"].value == "SVC1"
     assert ws["E4"].value == "SVC2"
+
+
+def test_alignment_inserts_removed_rows_in_new_preview():
+    from compare import build_aligned_preview, kept_timetables
+
+    old = normalize_frame(
+        pd.DataFrame(
+            {
+                "Dia": ["Seg", "Ter", "Qua"],
+                "Aula": ["Math", "Hist", "Bio"],
+            }
+        )
+    )
+    new = normalize_frame(
+        pd.DataFrame(
+            {
+                "Dia": ["Seg", "Qua"],
+                "Aula": ["Math", "Bio"],
+            }
+        )
+    )
+    result = compare_positional(old, new)
+
+    assert len(result.removed_rows) == 1
+    assert result.removed_rows.iloc[0]["Dia"] == "Ter"
+    assert [("removed" if k == "removed" else k) for k, *_ in result.alignment].count("removed") == 1
+
+    old_view, new_view, kinds = build_aligned_preview(old, new, result)
+    assert len(old_view) == len(new_view) == 3
+    assert kinds == ["match", "removed", "match"]
+    assert new_view.iloc[1]["Dia"] == "Ter"
+    assert new_view.iloc[1]["Aula"] == "Hist"
+    assert list(old_view["Dia"]) == ["Seg", "Ter", "Qua"]
+    assert list(new_view["Dia"]) == ["Seg", "Ter", "Qua"]
+
+    kept_new, kept_old = kept_timetables(old, new, result)
+    assert list(kept_new["Dia"]) == ["Seg", "Qua"]
+    assert list(kept_old["Dia"]) == ["Seg", "Qua"]
+    assert len(kept_new) == 2
+
+
+def test_kept_timetables_drops_added_rows():
+    from compare import kept_timetables
+
+    old = normalize_frame(
+        pd.DataFrame({"Dia": ["Seg", "Ter"], "Aula": ["Math", "Hist"]})
+    )
+    new = normalize_frame(
+        pd.DataFrame(
+            {
+                "Dia": ["Seg", "Ter", "Qua"],
+                "Aula": ["Math", "Geo", "Bio"],
+            }
+        )
+    )
+    result = compare_positional(old, new)
+    kept_new, kept_old = kept_timetables(old, new, result)
+    assert list(kept_new["Dia"]) == ["Seg", "Ter"]
+    assert list(kept_new["Aula"]) == ["Math", "Geo"]
+    assert list(kept_old["Aula"]) == ["Math", "Hist"]
