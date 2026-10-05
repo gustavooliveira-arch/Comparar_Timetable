@@ -444,6 +444,11 @@ class CompareResult:
         default_factory=list
     )
 
+    # Sequência visual do alinhamento: ("match"|"removed"|"added", old_idx, new_idx)
+    alignment: list[tuple[str, int | None, int | None]] = field(
+        default_factory=list
+    )
+
     @property
     def all_cell_changes(self) -> list[CellChange]:
         return (
@@ -618,12 +623,18 @@ def _similarity_matrix(
 def _align_block(
     sim: np.ndarray,
     threshold: float = ROW_MATCH_THRESHOLD,
-) -> tuple[list[tuple[int, int]], list[int], list[int]]:
+) -> tuple[
+    list[tuple[int, int]],
+    list[int],
+    list[int],
+    list[tuple[str, int | None, int | None]],
+]:
     """
     Alinha duas sequências de linhas maximizando a similaridade total
     (programação dinâmica, estilo Needleman-Wunsch).
 
-    Retorna (pares, removidas_old, adicionadas_new), índices relativos ao bloco.
+    Retorna (pares, removidas_old, adicionadas_new, ops), índices relativos ao bloco.
+    ops está na ordem visual (topo -> baixo).
     """
 
     n, m = sim.shape
@@ -644,32 +655,36 @@ def _align_block(
                     best = diag
             row[b] = best
 
-    pairs: list[tuple[int, int]] = []
-    removed: list[int] = []
-    added: list[int] = []
+    ops: list[tuple[str, int | None, int | None]] = []
 
     a, b = n, m
     while a > 0 and b > 0:
         sc = s[a - 1][b - 1]
         if sc >= threshold and abs(dp[a][b] - (dp[a - 1][b - 1] + sc)) < 1e-9:
-            pairs.append((a - 1, b - 1))
+            ops.append(("match", a - 1, b - 1))
             a -= 1
             b -= 1
         elif abs(dp[a][b] - dp[a - 1][b]) < 1e-9:
-            removed.append(a - 1)
+            ops.append(("removed", a - 1, None))
             a -= 1
         else:
-            added.append(b - 1)
+            ops.append(("added", None, b - 1))
             b -= 1
 
-    removed.extend(range(a - 1, -1, -1))
-    added.extend(range(b - 1, -1, -1))
+    while a > 0:
+        ops.append(("removed", a - 1, None))
+        a -= 1
+    while b > 0:
+        ops.append(("added", None, b - 1))
+        b -= 1
 
-    pairs.reverse()
-    removed.reverse()
-    added.reverse()
+    ops.reverse()
 
-    return pairs, removed, added
+    pairs = [(i, j) for t, i, j in ops if t == "match" and i is not None and j is not None]
+    removed = [i for t, i, _ in ops if t == "removed" and i is not None]
+    added = [j for t, _, j in ops if t == "added" and j is not None]
+
+    return pairs, removed, added, ops
 
 
 def compare_positional(
@@ -723,6 +738,7 @@ def compare_positional(
 
     matcher = SequenceMatcher(None, old_rows, new_rows, autojunk=False)
 
+    alignment: list[tuple[str, int | None, int | None]] = []
     matched_pairs: list[tuple[int, int]] = []   # (idx_old, idx_new)
     diff_pairs: list[tuple[int, int]] = []      # pares que precisam de comparação célula a célula
     removed_idx: list[int] = []
@@ -731,13 +747,19 @@ def compare_positional(
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
 
         if tag == "equal":
-            matched_pairs.extend(zip(range(i1, i2), range(j1, j2)))
+            for i, j in zip(range(i1, i2), range(j1, j2)):
+                alignment.append(("match", i, j))
+                matched_pairs.append((i, j))
 
         elif tag == "delete":
-            removed_idx.extend(range(i1, i2))
+            for i in range(i1, i2):
+                alignment.append(("removed", i, None))
+                removed_idx.append(i)
 
         elif tag == "insert":
-            added_idx.extend(range(j1, j2))
+            for j in range(j1, j2):
+                alignment.append(("added", None, j))
+                added_idx.append(j)
 
         else:  # replace
             n_old, n_new = i2 - i1, j2 - j1
@@ -746,16 +768,28 @@ def compare_positional(
                 # Pareia por similaridade: sobrevive a renumeração, linhas
                 # removidas/inseridas dentro do bloco, etc.
                 sim = _similarity_matrix(old_rows[i1:i2], new_rows[j1:j2])
-                rel_pairs, rel_removed, rel_added = _align_block(sim)
+                rel_pairs, rel_removed, rel_added, rel_ops = _align_block(sim)
 
                 pairs = [(i1 + a, j1 + b) for a, b in rel_pairs]
                 removed_idx.extend(i1 + a for a in rel_removed)
                 added_idx.extend(j1 + b for b in rel_added)
+                for t, a, b in rel_ops:
+                    alignment.append((
+                        t,
+                        i1 + a if a is not None else None,
+                        j1 + b if b is not None else None,
+                    ))
             else:
                 n = min(n_old, n_new)
                 pairs = list(zip(range(i1, i1 + n), range(j1, j1 + n)))
                 removed_idx.extend(range(i1 + n, i2))
                 added_idx.extend(range(j1 + n, j2))
+                for k in range(n):
+                    alignment.append(("match", i1 + k, j1 + k))
+                for i in range(i1 + n, i2):
+                    alignment.append(("removed", i, None))
+                for j in range(j1 + n, j2):
+                    alignment.append(("added", None, j))
 
             matched_pairs.extend(pairs)
             diff_pairs.extend(pairs)
@@ -840,4 +874,96 @@ def compare_positional(
         removed_cells=removed_cells,
         extra_columns_old=old_only_cols,
         extra_columns_new=new_only_cols,
+        alignment=alignment,
+    )
+
+
+def kept_timetables(
+    old: pd.DataFrame,
+    new: pd.DataFrame,
+    result: CompareResult,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Linhas mantidas (pareadas) na ordem da comparação.
+
+    Retorna (novo_mantido, antigo_alinhado): o antigo fica na mesma
+    posição do novo, para Serviço/Empresa por posição no cenário.
+    """
+
+    pairs = [
+        (i, j)
+        for kind, i, j in result.alignment
+        if kind == "match" and i is not None and j is not None
+    ]
+    if not pairs:
+        return new.iloc[0:0].copy(), old.iloc[0:0].copy()
+
+    new_idx = [j for _, j in pairs]
+    old_idx = [i for i, _ in pairs]
+    return (
+        new.iloc[new_idx].reset_index(drop=True),
+        old.iloc[old_idx].reset_index(drop=True),
+    )
+
+
+def _project_row(
+    row: pd.Series,
+    source_columns: pd.Index,
+    target_columns: pd.Index,
+) -> dict[str, Any]:
+    source_map = {
+        _normalize_column_name(col): col
+        for col in source_columns
+    }
+    projected: dict[str, Any] = {}
+    for target in target_columns:
+        source = source_map.get(_normalize_column_name(target))
+        projected[target] = row[source] if source is not None else ""
+    return projected
+
+
+def build_aligned_preview(
+    old: pd.DataFrame,
+    new: pd.DataFrame,
+    result: CompareResult,
+) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
+    """Monta as duas prévias com o mesmo número de linhas.
+
+    Linhas excluídas do novo entram na prévia Nova (conteúdo do antigo)
+    para ficar na mesma posição da prévia Antiga.
+    """
+
+    old = old.reset_index(drop=True)
+    new = new.reset_index(drop=True)
+
+    alignment = result.alignment
+    if not alignment:
+        return old, new, ["match"] * max(len(old), len(new))
+
+    old_rows: list[dict[str, Any]] = []
+    new_rows: list[dict[str, Any]] = []
+    kinds: list[str] = []
+
+    empty_old = {col: "" for col in old.columns}
+    empty_new = {col: "" for col in new.columns}
+
+    for kind, old_idx, new_idx in alignment:
+        kinds.append(kind)
+
+        if kind == "match":
+            old_rows.append(old.iloc[old_idx].to_dict())
+            new_rows.append(new.iloc[new_idx].to_dict())
+        elif kind == "removed":
+            old_row = old.iloc[old_idx]
+            old_rows.append(old_row.to_dict())
+            new_rows.append(
+                _project_row(old_row, old.columns, new.columns)
+            )
+        else:  # added
+            old_rows.append(dict(empty_old))
+            new_rows.append(new.iloc[new_idx].to_dict())
+
+    return (
+        pd.DataFrame(old_rows, columns=old.columns),
+        pd.DataFrame(new_rows, columns=new.columns),
+        kinds,
     )
