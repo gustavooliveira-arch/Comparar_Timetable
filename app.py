@@ -35,6 +35,40 @@ st.set_page_config(
     layout="wide",
 )
 
+st.markdown("""
+<style>
+
+/* Fundo geral */
+.stApp {
+    background-color: #0e1117 !important;
+}
+
+/* Área principal */
+[data-testid="stAppViewContainer"] {
+    background-color: #0e1117 !important;
+}
+
+/* Barra lateral, caso utilizada */
+[data-testid="stSidebar"] {
+    background-color: #0e1117 !important;
+}
+
+/* Fundo dos containers */
+[data-testid="stVerticalBlock"] {
+    border-color: transparent;
+}
+
+/* Textos */
+.stApp,
+.stApp p,
+.stApp label,
+.stApp span {
+    color: #FAFAFA;
+}
+
+</style>
+""", unsafe_allow_html=True)
+
 # Remove o ícone de âncora/link dos títulos
 # e deixa o spinner sem fundo (evita o "quadrado" durante
 # o carregamento das planilhas)
