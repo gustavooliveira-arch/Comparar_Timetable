@@ -448,10 +448,6 @@ def filter_aligned_preview(
                 "Colunas para filtrar",
                 options=cols,
                 key=f"{key_prefix}_cols",
-                help=(
-                    "Escolha uma ou mais colunas. "
-                    "Os filtros são aplicados nas duas planilhas ao mesmo tempo."
-                ),
             )
 
         with col_btn:
