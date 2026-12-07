@@ -7,12 +7,14 @@ from datetime import datetime, time
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+import unicodedata
 
 import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
 from compare import _cell_str, _normalize_column_name
+
 
 MODELO_CENARIO_PADRAO = Path(__file__).parent / "Modelo Cenario.xlsx"
 
@@ -32,7 +34,9 @@ PREFERRED_SOURCES: dict[str, list[str]] = {
     "local (rec.)": ["local (rec.)", "local (rec)"],
     "d.o. (lib.)": ["d.o. (lib.)", "d.o. (lib)"],
     "d.o. (rec.)": ["d.o. (rec.)", "d.o. (rec)"],
+    # Com e sem acento — a chave do dicionário também precisa casar
     "serviço": ["serviço", "servico"],
+    "servico": ["serviço", "servico"],
     "t. e.": ["t. e.", "t.e.", "te"],
     "t.d.": ["t.d.", "td"],
 }
@@ -53,6 +57,12 @@ EMPRESA_SIGLAS: list[tuple[str, str]] = [
 
 def _norm(name: Any) -> str:
     return _normalize_column_name(name)
+
+
+def _strip_accents(text: str) -> str:
+    """Remove acentos para comparação tolerante (serviço ≈ servico)."""
+    nfkd = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in nfkd if not unicodedata.combining(c))
 
 
 def normalizar_empresa(value: Any) -> Any:
@@ -117,7 +127,8 @@ def _is_tipo(name: str) -> bool:
 
 
 def _is_servico(name: str) -> bool:
-    return _norm(name) in {"serviço", "servico"}
+    n = _strip_accents(_norm(name)).replace(" ", "")
+    return n in {"servico"}
 
 
 def _is_local_rec(name: str) -> bool:
@@ -136,18 +147,75 @@ def _source_lookup(df: pd.DataFrame) -> dict[str, str]:
 
 def resolve_source_column(scenario_col: str, lookup: dict[str, str]) -> str | None:
     n = _norm(scenario_col)
+
     preferred = PREFERRED_SOURCES.get(n)
+    if preferred is None:
+        # tenta sem acento (serviço ↔ servico)
+        preferred = PREFERRED_SOURCES.get(_strip_accents(n))
+
     if preferred:
         for alias in preferred:
             if alias in lookup:
                 return lookup[alias]
+            # alias sem acento
+            alias_na = _strip_accents(alias)
+            for key, original in lookup.items():
+                if _strip_accents(key) == alias_na:
+                    return original
+
     if n in lookup:
         return lookup[n]
+
     compact = n.replace(" ", "")
+    compact_na = _strip_accents(compact)
     for key, original in lookup.items():
-        if key.replace(" ", "") == compact:
+        key_compact = key.replace(" ", "")
+        if key_compact == compact or _strip_accents(key_compact) == compact_na:
             return original
+
     return None
+
+
+def _linhas_alteradas(
+    timetable: pd.DataFrame,
+    timetable_old: pd.DataFrame | None,
+) -> list[bool]:
+    """Mantida por compatibilidade com a prévia em app.py.
+
+    Não é usada para zerar Serviço no cenário.
+    """
+    n = len(timetable)
+
+    if timetable_old is None:
+        return [False] * n
+
+    def _colunas_texto(df: pd.DataFrame) -> dict[str, list[str]]:
+        return {
+            _norm(col): df[col].map(_cell_str).tolist()
+            for col in df.columns
+        }
+
+    novo = _colunas_texto(timetable)
+    antigo = _colunas_texto(timetable_old)
+    chaves = set(novo) | set(antigo)
+    n_old = len(timetable_old)
+
+    flags: list[bool] = []
+
+    for i in range(n):
+        if i >= n_old:
+            flags.append(True)
+            continue
+
+        flags.append(
+            any(
+                (novo[k][i] if k in novo else "")
+                != (antigo[k][i] if k in antigo else "")
+                for k in chaves
+            )
+        )
+
+    return flags
 
 
 def _parse_time(value: Any) -> time | None:
@@ -219,6 +287,24 @@ def _headers(ws: Worksheet, header_row: int = HEADER_ROW) -> dict[str, int]:
     return mapping
 
 
+def _centralizar_celulas(ws: Worksheet) -> None:
+    """Centraliza (horizontal e vertical) todas as células da aba,
+    incluindo os cabeçalhos, preservando as demais propriedades de
+    alinhamento (quebra de texto, recuo etc.)."""
+
+    for row in ws.iter_rows(
+        min_row=1,
+        max_row=ws.max_row or 1,
+        min_col=1,
+        max_col=ws.max_column or 1,
+    ):
+        for cell in row:
+            alinhamento = copy(cell.alignment)
+            alinhamento.horizontal = "center"
+            alinhamento.vertical = "center"
+            cell.alignment = alinhamento
+
+
 def _local_rec_starts_with_gr(value: Any) -> bool:
     text = _cell_str(value).strip().casefold()
     return text.startswith("gr")
@@ -226,6 +312,37 @@ def _local_rec_starts_with_gr(value: Any) -> bool:
 
 def tp_for_local_rec(local_rec: Any) -> time:
     return TP_GR if _local_rec_starts_with_gr(local_rec) else TP_OUTROS
+
+
+def _valor_servico(
+    offset: int,
+    src: pd.Series,
+    timetable_old: pd.DataFrame | None,
+    old_servico_source_col: str | None,
+    lookup: dict[str, str],
+    scenario_col_name: str,
+) -> Any:
+    """Obtém o valor de Serviço: prioritariamente da TIMETABLE antiga,
+    senão da TIMETABLE nova. Nunca força branco de propósito.
+    """
+    # 1) TIMETABLE antiga (mesma posição)
+    if (
+        old_servico_source_col is not None
+        and timetable_old is not None
+        and offset < len(timetable_old)
+    ):
+        valor = timetable_old.iloc[offset][old_servico_source_col]
+        if _cell_str(valor) != "":
+            return valor
+
+    # 2) TIMETABLE nova (fallback)
+    fallback_col = resolve_source_column(scenario_col_name, lookup)
+    if fallback_col is not None:
+        valor = src[fallback_col]
+        if _cell_str(valor) != "":
+            return valor
+
+    return None
 
 
 def build_cenario_excel(
@@ -312,8 +429,7 @@ def build_cenario_excel(
     )
 
     # Localiza SERVIÇO no Novo Cenário e a coluna correspondente
-    # na TIMETABLE antiga (mesmo nome/alias, resolvido via
-    # PREFERRED_SOURCES/resolve_source_column).
+    # na TIMETABLE antiga (tolerante a acento: Serviço / Servico).
     servico_col_name = next(
         (name for name in headers if _is_servico(name)),
         None,
@@ -368,18 +484,6 @@ def build_cenario_excel(
             prefixo_key = _cell_str(src[prefixo_source_col]).strip()
             if prefixo_key in frota_por_prefixo:
                 frota_por_prefixo_valor = frota_por_prefixo[prefixo_key]
-
-        # Serviço vem da TIMETABLE antiga, na MESMA posição (linha)
-        # da TIMETABLE nova. Se não houver linha correspondente
-        # (ex.: linha nova adicionada, sem equivalente na antiga),
-        # cai no comportamento padrão (TIMETABLE nova) mais abaixo.
-        servico_old_value = None
-        if (
-            old_servico_source_col is not None
-            and timetable_old is not None
-            and offset < len(timetable_old)
-        ):
-            servico_old_value = timetable_old.iloc[offset][old_servico_source_col]
 
         # Empresa: TIMETABLE nova; se vazia, cai para a antiga (mesma posição).
         empresa_value = None
@@ -471,19 +575,18 @@ def build_cenario_excel(
                 )
                 continue
 
-            # SERVIÇO vem da TIMETABLE antiga, por posição.
+            # SERVIÇO: sempre da TIMETABLE antiga; se vazio, da nova.
+            # Nunca zera de propósito.
             if servico_col_name and name == servico_col_name:
-                if servico_old_value is not None:
-                    cell.value = _parse_value(servico_old_value, sample_cell.value)
-                else:
-                    # Sem linha correspondente na antiga: usa a
-                    # TIMETABLE nova como alternativa.
-                    fallback_col = resolve_source_column(name, lookup)
-                    cell.value = (
-                        _parse_value(src[fallback_col], sample_cell.value)
-                        if fallback_col is not None
-                        else default_values.get(col_idx)
-                    )
+                valor = _valor_servico(
+                    offset=offset,
+                    src=src,
+                    timetable_old=timetable_old,
+                    old_servico_source_col=old_servico_source_col,
+                    lookup=lookup,
+                    scenario_col_name=name,
+                )
+                cell.value = _parse_value(valor, sample_cell.value)
                 continue
 
             # EMPRESA: converte para sigla (COM, AVC, OPÇ) ou mantém 1001.
@@ -508,6 +611,9 @@ def build_cenario_excel(
             ws.cell(excel_row, headers[name]).value = tp_for_local_rec(
                 local_rec_value
             )
+
+    # Todas as células centralizadas (cabeçalho e dados).
+    _centralizar_celulas(ws)
 
     out = BytesIO()
     wb.save(out)

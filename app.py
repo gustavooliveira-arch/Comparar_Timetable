@@ -1,7 +1,14 @@
 import io
+from pathlib import Path
 
 import streamlit as st
 import pandas as pd
+from pandas.api.types import (
+    is_categorical_dtype,
+    is_datetime64_any_dtype,
+    is_numeric_dtype,
+    is_object_dtype,
+)
 
 from compare import (
     SHEET_NAME,
@@ -15,7 +22,8 @@ from export import (
     build_diff_only_excel,
     build_updated_excel,
 )
-from cenario import build_cenario_excel
+from cenario import build_cenario_excel, _linhas_alteradas
+
 
 # ============================================================
 # CONFIGURAÇÃO
@@ -23,19 +31,30 @@ from cenario import build_cenario_excel
 
 st.set_page_config(
     page_title="Comparar TIMETABLE",
-    layout="wide"
+    page_icon=str(Path(__file__).parent / "icone.png"),
+    layout="wide",
 )
 
 # Remove o ícone de âncora/link dos títulos
+# e deixa o spinner sem fundo (evita o "quadrado" durante
+# o carregamento das planilhas)
 st.markdown(
     """
     <style>
     h1 a {
         display: none !important;
     }
+
+    div[data-testid="stSpinner"],
+    div[data-testid="stSpinner"] > div {
+        background: transparent !important;
+        background-color: transparent !important;
+        box-shadow: none !important;
+        border: none !important;
+    }
     </style>
     """,
-    unsafe_allow_html=True
+    unsafe_allow_html=True,
 )
 
 st.title("Comparar TIMETABLE")
@@ -51,19 +70,17 @@ st.caption(
 col_old, col_new = st.columns(2)
 
 with col_old:
-
     file_old = st.file_uploader(
         "Arquivo antigo",
         type=["xlsx", "xls"],
-        key="old"
+        key="old",
     )
 
 with col_new:
-
     file_new = st.file_uploader(
         "Arquivo novo",
         type=["xlsx", "xls"],
-        key="new"
+        key="new",
     )
 
 # ============================================================
@@ -72,7 +89,7 @@ with col_new:
 
 sheet = st.text_input(
     "Nome da aba",
-    value=SHEET_NAME
+    value=SHEET_NAME,
 )
 
 # ============================================================
@@ -80,16 +97,8 @@ sheet = st.text_input(
 # ============================================================
 
 if not file_old or not file_new:
-
-    st.session_state.pop(
-        "compare",
-        None
-    )
-
-    st.info(
-        "Faça o upload dos dois arquivos para começar."
-    )
-
+    st.session_state.pop("compare", None)
+    st.info("Faça o upload dos dois arquivos para começar.")
     st.stop()
 
 # ============================================================
@@ -132,15 +141,14 @@ file_old.seek(0)
 file_new.seek(0)
 
 try:
-
     df_old = _carregar_timetable_cache(
         file_old.getvalue(),
-        sheet
+        sheet,
     )
 
     df_new = _carregar_timetable_cache(
         file_new.getvalue(),
-        sheet
+        sheet,
     )
 
     # A aba FROTA também vem do arquivo novo.
@@ -151,9 +159,7 @@ try:
     )
 
 except Exception as exc:
-
     st.error(str(exc))
-
     st.stop()
 
 # ============================================================
@@ -164,7 +170,6 @@ st.success(
     f"Arquivo antigo: "
     f"{len(df_old)} linhas × "
     f"{len(df_old.columns)} colunas  ·  "
-
     f"Arquivo novo: "
     f"{len(df_new)} linhas × "
     f"{len(df_new.columns)} colunas"
@@ -174,16 +179,10 @@ st.success(
 # UTILITÁRIOS
 # ============================================================
 
+
 def normalize_column_name(name):
+    return str(name).strip().casefold()
 
-    return (
-        str(name)
-        .strip()
-        .casefold()
-    )
-
-
-# ============================================================
 
 def destacar_diferencas_novo(df, result, kinds=None):
     """
@@ -194,13 +193,12 @@ def destacar_diferencas_novo(df, result, kinds=None):
         Verde   = célula adicionada / linha nova
         Vermelho = célula removida / linha excluída (alinhada)
     """
-
     df_view = df.copy()
 
     estilos = pd.DataFrame(
         "",
         index=df_view.index,
-        columns=df_view.columns
+        columns=df_view.columns,
     )
 
     new_to_preview = {}
@@ -273,7 +271,7 @@ def destacar_diferencas_novo(df, result, kinds=None):
 
     return df_view.style.apply(
         lambda _: estilos,
-        axis=None
+        axis=None,
     )
 
 
@@ -319,7 +317,6 @@ def _montar_mapa_colunas(origem, destino):
     mapa = {}
 
     for i, col in enumerate(origem_list):
-
         if col in destino_set:
             mapa[col] = col
             continue
@@ -405,30 +402,204 @@ def _sincronizar_selecao_previa(
         }
     }
 
+
+def _config_colunas_centralizadas(df, largura=None):
+    """Configuração de colunas do st.dataframe com texto centralizado.
+
+    Gera uma entrada por coluna do DataFrame. Se `largura` for
+    informada, também fixa a largura (em pixels) de cada coluna.
+
+    Requer uma versão recente do Streamlit (suporte a `alignment`
+    em `column_config`). Em versões antigas a chave é ignorada.
+    """
+    config = {}
+
+    for coluna in df.columns:
+        item = {"alignment": "center"}
+        if largura is not None:
+            item["width"] = largura
+        config[coluna] = item
+
+    return config
+
+
+def filter_aligned_preview(
+    old_df: pd.DataFrame,
+    new_df: pd.DataFrame,
+    key_prefix: str = "previa",
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series]:
+    """
+    UI de filtragem por coluna (estilo Excel) aplicada de forma
+    sincronizada nas duas planilhas alinhadas.
+
+    Retorna (old_filtrado, new_filtrado, máscara_boolean).
+    """
+    if old_df.empty or new_df.empty:
+        return old_df, new_df, pd.Series(True, index=old_df.index)
+
+    # Usa as colunas do Novo como referência (tem os destaques)
+    cols = list(new_df.columns)
+
+    with st.expander("☰ Filtrar por coluna (estilo Excel)", expanded=False):
+        col_sel, col_btn = st.columns([4, 1])
+
+        with col_sel:
+            to_filter = st.multiselect(
+                "Colunas para filtrar",
+                options=cols,
+                key=f"{key_prefix}_cols",
+                help=(
+                    "Escolha uma ou mais colunas. "
+                    "Os filtros são aplicados nas duas planilhas ao mesmo tempo."
+                ),
+            )
+
+        with col_btn:
+            st.write("")  # alinhamento visual
+            if st.button(
+                "Limpar filtros",
+                key=f"{key_prefix}_clear",
+                use_container_width=True,
+            ):
+                # Limpa as chaves de filtro
+                for c in cols:
+                    for suffix in ("_cat", "_num", "_txt", "_date"):
+                        k = f"{key_prefix}_{c}{suffix}"
+                        if k in st.session_state:
+                            del st.session_state[k]
+                if f"{key_prefix}_cols" in st.session_state:
+                    del st.session_state[f"{key_prefix}_cols"]
+                st.rerun()
+
+        mask = pd.Series(True, index=new_df.index)
+
+        if to_filter:
+            st.caption("Filtros ativos (aplicados em Antigo e Novo):")
+
+            for column in to_filter:
+                left, right = st.columns([1, 6])
+                left.write(f"**{column}**")
+
+                series = new_df[column]
+
+                # Categorical / poucos valores únicos
+                if (
+                    is_categorical_dtype(series)
+                    or series.nunique(dropna=True) < 25
+                ):
+                    uniques = series.dropna().unique().tolist()
+                    try:
+                        uniques = sorted(
+                            uniques, key=lambda x: str(x).casefold()
+                        )
+                    except Exception:
+                        pass
+
+                    selected = right.multiselect(
+                        f"Valores de {column}",
+                        options=uniques,
+                        default=uniques,
+                        key=f"{key_prefix}_{column}_cat",
+                        label_visibility="collapsed",
+                    )
+                    if selected:
+                        mask &= series.isin(selected) | series.isna()
+                    else:
+                        mask &= False
+
+                # Numérico
+                elif is_numeric_dtype(series):
+                    _min = (
+                        float(series.min())
+                        if not series.isna().all()
+                        else 0.0
+                    )
+                    _max = (
+                        float(series.max())
+                        if not series.isna().all()
+                        else 0.0
+                    )
+                    if _min == _max:
+                        right.write(f"Valor único: {_min}")
+                    else:
+                        step = (_max - _min) / 100 or 0.01
+                        user_num = right.slider(
+                            f"Intervalo de {column}",
+                            min_value=_min,
+                            max_value=_max,
+                            value=(_min, _max),
+                            step=step,
+                            key=f"{key_prefix}_{column}_num",
+                            label_visibility="collapsed",
+                        )
+                        mask &= (
+                            series.between(user_num[0], user_num[1])
+                            | series.isna()
+                        )
+
+                # Data
+                elif is_datetime64_any_dtype(series):
+                    min_date = series.min()
+                    max_date = series.max()
+                    if pd.isna(min_date) or pd.isna(max_date):
+                        right.write("Sem datas válidas")
+                    else:
+                        user_date = right.date_input(
+                            f"Período de {column}",
+                            value=(min_date.date(), max_date.date()),
+                            key=f"{key_prefix}_{column}_date",
+                            label_visibility="collapsed",
+                        )
+                        if (
+                            isinstance(user_date, (list, tuple))
+                            and len(user_date) == 2
+                        ):
+                            start, end = user_date
+                            mask &= (
+                                (series.dt.date >= start)
+                                & (series.dt.date <= end)
+                            ) | series.isna()
+
+                # Texto (padrão)
+                else:
+                    text = right.text_input(
+                        f"Contém (texto) em {column}",
+                        key=f"{key_prefix}_{column}_txt",
+                        placeholder="Digite para filtrar…",
+                        label_visibility="collapsed",
+                    )
+                    if text:
+                        mask &= series.astype(str).str.contains(
+                            text, case=False, na=False
+                        )
+
+        n_filtradas = int(mask.sum())
+        n_total = len(new_df)
+        if n_filtradas < n_total:
+            st.info(
+                f"Mostrando **{n_filtradas}** de **{n_total}** linhas "
+                f"(filtro ativo)."
+            )
+
+    old_f = old_df.loc[mask].reset_index(drop=True)
+    new_f = new_df.loc[mask].reset_index(drop=True)
+
+    return old_f, new_f, mask
+
+
 # ============================================================
 # COMPARAR
 # ============================================================
 
-if st.button(
-    "Comparar",
-    type="primary"
-):
-
+if st.button("Comparar", type="primary"):
     try:
-
         result = compare_positional(
             df_old,
             df_new,
         )
-
     except Exception as exc:
-
-        st.error(
-            f"Erro ao comparar os arquivos: {exc}"
-        )
-
+        st.error(f"Erro ao comparar os arquivos: {exc}")
         st.stop()
-
 
     # Volta para o início do arquivo antigo
     file_old.seek(0)
@@ -441,18 +612,12 @@ if st.button(
     )
 
     st.session_state.compare = {
-
         "result": result,
-
         "old_bytes": file_old.getvalue(),
-
         "sheet": sheet,
-
         # Mapas de coluna pré-calculados (O(1) por clique na prévia).
         "col_old_to_new": _montar_mapa_colunas(df_old, df_new),
-
         "col_new_to_old": _montar_mapa_colunas(df_new, df_old),
-
         "version": st.session_state.compare_version,
     }
 
@@ -468,36 +633,28 @@ if st.button(
 # RESULTADO DA COMPARAÇÃO
 # ============================================================
 
-compare = st.session_state.get(
-    "compare"
-)
+compare = st.session_state.get("compare")
 
 if not compare:
-
-    with st.expander(
-        "Prévia das planilhas"
-    ):
-
+    with st.expander("Prévia das planilhas"):
         left, right = st.columns(2)
 
         with left:
-
             st.subheader("Antigo")
-
             st.dataframe(
                 df_old.head(65),
                 use_container_width=True,
-                hide_index=True
+                hide_index=True,
+                column_config=_config_colunas_centralizadas(df_old),
             )
 
         with right:
-
             st.subheader("Novo")
-
             st.dataframe(
                 df_new.head(65),
                 use_container_width=True,
-                hide_index=True
+                hide_index=True,
+                column_config=_config_colunas_centralizadas(df_new),
             )
 
     st.stop()
@@ -508,29 +665,16 @@ if not compare:
 
 result = compare["result"]
 
-
 # ============================================================
 # COLUNAS QUE EXISTEM APENAS EM UM ARQUIVO
 # ============================================================
 
-if (
-    result.extra_columns_old
-    or result.extra_columns_new
-):
-
-    st.subheader(
-        "Colunas diferentes entre os arquivos"
-    )
+if result.extra_columns_old or result.extra_columns_new:
+    st.subheader("Colunas diferentes entre os arquivos")
 
     column_rows = []
 
-
-    # --------------------------------------------------------
-    # COLUNAS APENAS NO ANTIGO
-    # --------------------------------------------------------
-
     for column in result.extra_columns_old:
-
         column_rows.append(
             {
                 "Coluna": column.name,
@@ -539,13 +683,7 @@ if (
             }
         )
 
-
-    # --------------------------------------------------------
-    # COLUNAS APENAS NO NOVO
-    # --------------------------------------------------------
-
     for column in result.extra_columns_new:
-
         column_rows.append(
             {
                 "Coluna": column.name,
@@ -554,33 +692,22 @@ if (
             }
         )
 
-
     if column_rows:
-
-        df_columns = pd.DataFrame(
-            column_rows
-        )
-
+        df_columns = pd.DataFrame(column_rows)
         st.dataframe(
             df_columns,
             use_container_width=True,
-            hide_index=True
+            hide_index=True,
+            column_config=_config_colunas_centralizadas(df_columns),
         )
-
 
 # ============================================================
 # NENHUMA ALTERAÇÃO
 # ============================================================
 
 if not result.has_changes:
-
-    st.success(
-        "Nenhuma diferença encontrada "
-        "na aba TIMETABLE."
-    )
-
+    st.success("Nenhuma diferença encontrada na aba TIMETABLE.")
     st.stop()
-
 
 # ============================================================
 # MÉTRICAS
@@ -588,20 +715,9 @@ if not result.has_changes:
 
 c1, c2, c3 = st.columns(3)
 
-c1.metric(
-    "Células alteradas",
-    len(result.modified)
-)
-
-c2.metric(
-    "Linhas adicionadas",
-    len(result.added_rows)
-)
-
-c3.metric(
-    "Linhas removidas",
-    len(result.removed_rows)
-)
+c1.metric("Células alteradas", len(result.modified))
+c2.metric("Linhas adicionadas", len(result.added_rows))
+c3.metric("Linhas removidas", len(result.removed_rows))
 
 # ============================================================
 # GERAÇÃO DOS EXCELS (com cache por versão da comparação)
@@ -616,21 +732,17 @@ c3.metric(
 excel_cache_key = compare["version"]
 
 if st.session_state.get("_excel_cache_key") != excel_cache_key:
-
     with st.spinner("Gerando arquivos Excel para download..."):
-
         st.session_state.xlsx_bytes = build_updated_excel(
             compare["old_bytes"],
             result,
             compare["sheet"],
         )
-
         st.session_state.diff_only_bytes = build_diff_only_excel(
             compare["old_bytes"],
             result,
             compare["sheet"],
         )
-
     st.session_state._excel_cache_key = excel_cache_key
 
 xlsx_bytes = st.session_state.xlsx_bytes
@@ -640,29 +752,19 @@ diff_only_bytes = st.session_state.diff_only_bytes
 # DOWNLOAD
 # ============================================================
 
-col_dl1, col_dl2, _spacer = st.columns(
-    [1, 2.5, 3],
-    gap="small"
-)
+col_dl1, col_dl2, _spacer = st.columns([1, 2.5, 3], gap="small")
 
 with col_dl1:
-
     st.download_button(
-
         "Baixar Excel atualizado",
-
         data=xlsx_bytes,
-
         file_name="timetable_atualizado.xlsx",
-
         mime=(
             "application/"
             "vnd.openxmlformats-officedocument."
             "spreadsheetml.sheet"
         ),
-
         type="primary",
-
         help=(
             "Cópia do arquivo antigo, "
             "com a TIMETABLE já alterada. "
@@ -671,25 +773,16 @@ with col_dl1:
         ),
     )
 
-
 with col_dl2:
-
     st.download_button(
-
         "Baixar apenas alterações",
-
         data=diff_only_bytes,
-
-        file_name=(
-            "timetable_apenas_alteracoes.xlsx"
-        ),
-
+        file_name="timetable_apenas_alteracoes.xlsx",
         mime=(
             "application/"
             "vnd.openxmlformats-officedocument."
             "spreadsheetml.sheet"
         ),
-
         help=(
             "Mesma configuração da tabela antiga, "
             "mas só com as células que mudaram "
@@ -697,7 +790,6 @@ with col_dl2:
             "Sem linhas removidas."
         ),
     )
-
 
 # ============================================================
 # ABAS DO RESULTADO
@@ -712,79 +804,58 @@ tab_mod, tab_add, tab_rem, tab_prev = st.tabs(
     ]
 )
 
-
 # ============================================================
 # ALTERAÇÕES
 # ============================================================
 
 with tab_mod:
-
     modified = result.modified_frame()
 
     if modified.empty:
-
-        st.write(
-            "Nenhuma célula alterada "
-            "nas colunas em comum."
-        )
-
+        st.write("Nenhuma célula alterada nas colunas em comum.")
     else:
-
         st.dataframe(
             modified,
             use_container_width=True,
-            hide_index=True
+            hide_index=True,
+            column_config=_config_colunas_centralizadas(modified),
         )
-
 
 # ============================================================
 # LINHAS ADICIONADAS
 # ============================================================
 
 with tab_add:
-
     if result.added_rows.empty:
-
-        st.write(
-            "Nenhuma linha adicionada."
-        )
-
+        st.write("Nenhuma linha adicionada.")
     else:
-
         st.dataframe(
             result.added_rows,
             use_container_width=True,
-            hide_index=True
+            hide_index=True,
+            column_config=_config_colunas_centralizadas(result.added_rows),
         )
-
 
 # ============================================================
 # LINHAS REMOVIDAS
 # ============================================================
 
 with tab_rem:
-
     if result.removed_rows.empty:
-
-        st.write(
-            "Nenhuma linha removida."
-        )
-
+        st.write("Nenhuma linha removida.")
     else:
-
         st.dataframe(
             result.removed_rows,
             use_container_width=True,
-            hide_index=True
+            hide_index=True,
+            column_config=_config_colunas_centralizadas(result.removed_rows),
         )
-
 
 # ============================================================
 # PRÉVIA
 # ============================================================
 
 with tab_prev:
-
     st.markdown(
         """
         <style>
@@ -804,13 +875,21 @@ with tab_prev:
     z1, z2, z3, z4 = st.columns([1.1, 1.1, 1.1, 1.1])
 
     with z1:
-        if st.button("Diminuir zoom", key="preview_zoom_out", use_container_width=True):
+        if st.button(
+            "Diminuir zoom",
+            key="preview_zoom_out",
+            use_container_width=True,
+        ):
             st.session_state.preview_zoom = max(
                 80, st.session_state.preview_zoom - 10
             )
 
     with z2:
-        if st.button("Aumentar zoom", key="preview_zoom_in", use_container_width=True):
+        if st.button(
+            "Aumentar zoom",
+            key="preview_zoom_in",
+            use_container_width=True,
+        ):
             st.session_state.preview_zoom = min(
                 180, st.session_state.preview_zoom + 10
             )
@@ -826,7 +905,7 @@ with tab_prev:
             "Gerar Novo Cenário",
             key="gerar_cenario",
             type="primary",
-            use_container_width=True
+            use_container_width=True,
         )
 
     if gerar:
@@ -858,18 +937,13 @@ with tab_prev:
                     "spreadsheetml.sheet"
                 ),
                 key="dl_cenario",
-                use_container_width=True
+                use_container_width=True,
             )
 
     if st.session_state.get("cenario_error"):
         st.error(st.session_state.cenario_error)
 
-    # st.caption(
-    #   "Clique numa célula para selecionar a correspondente na outra planilha. "
-        #    "O cenário usa a planilha Nova e o modelo Modelo Cenario.xlsx. "
-        #   "Etapa = 1. T.P. = 01:30 se Local (REC.) começa com GR; senão 00:45."
-    # )
-
+    # Cache de estilo / alinhamento
     style_cache_key = compare["version"]
 
     if st.session_state.get("_style_cache_key") != style_cache_key:
@@ -878,6 +952,7 @@ with tab_prev:
             df_new,
             result,
         )
+
         st.session_state.df_old_preview = old_aligned
         st.session_state.df_new_preview = new_aligned
         st.session_state.preview_kinds = kinds
@@ -890,16 +965,35 @@ with tab_prev:
 
     old_preview = st.session_state.df_old_preview
     new_preview = st.session_state.df_new_preview
-    df_new_styled = st.session_state.df_new_styled
+    kinds_full = st.session_state.preview_kinds
 
-    old_cfg = {
-        coluna: st.column_config.TextColumn(width=col_width)
-        for coluna in old_preview.columns
-    }
-    new_cfg = {
-        coluna: st.column_config.TextColumn(width=col_width)
-        for coluna in new_preview.columns
-    }
+    # --------------------------------------------------------
+    # FILTRO POR COLUNA (estilo Excel) — sincronizado
+    # --------------------------------------------------------
+    old_f, new_f, mask = filter_aligned_preview(
+        old_preview,
+        new_preview,
+        key_prefix="previa",
+    )
+
+    # Reaplica o estilo apenas nas linhas que passaram no filtro
+    if mask is not None and not mask.all():
+        kinds_filtrados = [
+            kinds_full[i]
+            for i, m in enumerate(mask)
+            if m
+        ]
+        df_new_styled_f = destacar_diferencas_novo(
+            new_f,
+            result,
+            kinds_filtrados,
+        )
+    else:
+        # Sem filtro ativo → usa o Styler já cacheado
+        df_new_styled_f = st.session_state.df_new_styled
+
+    old_cfg = _config_colunas_centralizadas(old_f, col_width)
+    new_cfg = _config_colunas_centralizadas(new_f, col_width)
 
     left, right = st.columns(2, gap="small")
 
@@ -910,15 +1004,15 @@ with tab_prev:
         st.subheader("Antigo")
 
         st.dataframe(
-            old_preview,
+            old_f,
             use_container_width=True,
             hide_index=True,
             key="preview_old",
             on_select=lambda: _sincronizar_selecao_previa(
                 "preview_old",
                 "preview_new",
-                old_preview,
-                new_preview,
+                old_f,
+                new_f,
                 compare.get("col_old_to_new"),
             ),
             selection_mode="single-cell",
@@ -934,15 +1028,15 @@ with tab_prev:
         st.subheader("Novo")
 
         st.dataframe(
-            df_new_styled,
+            df_new_styled_f,
             use_container_width=True,
             hide_index=True,
             key="preview_new",
             on_select=lambda: _sincronizar_selecao_previa(
                 "preview_new",
                 "preview_old",
-                new_preview,
-                old_preview,
+                new_f,
+                old_f,
                 compare.get("col_new_to_old"),
             ),
             selection_mode="single-cell",

@@ -119,6 +119,22 @@ def _drop_ghost_columns(df: pd.DataFrame) -> pd.DataFrame:
     return df[keep]
 
 
+def _drop_blank_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Remove linhas em que todas as células são vazias (após _cell_str).
+
+    O `dropna(how="all")` só enxerga NaN. Linhas com apenas espaços,
+    fórmulas que retornam "" ou conteúdo somente em colunas "fantasma"
+    (removidas depois) só ficam vazias depois da limpeza, então precisam
+    desta segunda passagem.
+    """
+
+    if df.empty:
+        return df
+
+    return df[(df != "").any(axis=1)]
+
+
 def _unique_headers(names: list[Any]) -> list[str]:
     """
     Garante que nomes de colunas duplicados sejam únicos.
@@ -206,7 +222,9 @@ def normalize_frame(df: pd.DataFrame) -> pd.DataFrame:
     out = out.dropna(how="all")
     for col in out.columns:
         out[col] = out[col].map(_cell_str)
-    return _drop_ghost_columns(out).reset_index(drop=True)
+    out = _drop_ghost_columns(out)
+    out = _drop_blank_rows(out)
+    return out.reset_index(drop=True)
 
 
 def _frame_from_raw(
@@ -229,6 +247,7 @@ def _frame_from_raw(
         data[col] = data[col].map(_cell_str)
 
     data = _drop_ghost_columns(data)
+    data = _drop_blank_rows(data)
 
     return data.reset_index(drop=True)
 
@@ -882,27 +901,41 @@ def kept_timetables(
     old: pd.DataFrame,
     new: pd.DataFrame,
     result: CompareResult,
+    include_added: bool = True,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Linhas mantidas (pareadas) na ordem da comparação.
+    """Linhas do cenário na ordem da comparação.
 
     Retorna (novo_mantido, antigo_alinhado): o antigo fica na mesma
     posição do novo, para Serviço/Empresa por posição no cenário.
+
+    Inclui as linhas pareadas e, com `include_added=True`, também as
+    linhas adicionadas no novo. Para elas, a linha "antiga" alinhada
+    é vazia (não existe equivalente), o que permite ao cenário
+    identificar que são linhas novas.
     """
 
-    pairs = [
-        (i, j)
-        for kind, i, j in result.alignment
-        if kind == "match" and i is not None and j is not None
-    ]
+    pairs: list[tuple[int | None, int]] = []
+
+    for kind, i, j in result.alignment:
+        if kind == "match" and i is not None and j is not None:
+            pairs.append((i, j))
+        elif include_added and kind == "added" and j is not None:
+            pairs.append((None, j))
+
     if not pairs:
         return new.iloc[0:0].copy(), old.iloc[0:0].copy()
 
     new_idx = [j for _, j in pairs]
-    old_idx = [i for i, _ in pairs]
-    return (
-        new.iloc[new_idx].reset_index(drop=True),
-        old.iloc[old_idx].reset_index(drop=True),
-    )
+    new_kept = new.iloc[new_idx].reset_index(drop=True)
+
+    empty_old = {col: "" for col in old.columns}
+    old_rows = [
+        old.iloc[i].to_dict() if i is not None else dict(empty_old)
+        for i, _ in pairs
+    ]
+    old_kept = pd.DataFrame(old_rows, columns=old.columns)
+
+    return new_kept, old_kept
 
 
 def _project_row(
