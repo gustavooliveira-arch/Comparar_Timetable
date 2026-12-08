@@ -1,6 +1,5 @@
 import io
 from pathlib import Path
-
 import streamlit as st
 import pandas as pd
 from pandas.api.types import (
@@ -41,7 +40,10 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    h1 a {
+    /* Remove o ícone de âncora/link de TODOS os títulos */
+    h1 a, h2 a, h3 a, h4 a, h5 a, h6 a,
+    [data-testid="stHeaderActionElements"],
+    [data-testid="stHeadingActionElements"] {
         display: none !important;
     }
 
