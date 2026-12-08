@@ -440,7 +440,7 @@ def filter_aligned_preview(
     # Usa as colunas do Novo como referência (tem os destaques)
     cols = list(new_df.columns)
 
-    with st.expander("☰ Filtrar por coluna (estilo Excel)", expanded=False):
+    with st.expander("☰ Filtrar por coluna", expanded=False):
         col_sel, col_btn = st.columns([4, 1])
 
         with col_sel:
