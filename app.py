@@ -47,12 +47,57 @@ st.markdown(
         display: none !important;
     }
 
+    /* Spinner sem fundo */
     div[data-testid="stSpinner"],
     div[data-testid="stSpinner"] > div {
         background: transparent !important;
         background-color: transparent !important;
         box-shadow: none !important;
         border: none !important;
+    }
+
+    /* ======================================================
+       TEMA FORÇADO
+       fundo = #0e1117 | divs = #262730 | letras = #fafafa
+       ====================================================== */
+
+    :root {
+        color-scheme: dark;
+    }
+
+    /* Fundo da página e cor das letras */
+    .stApp,
+    [data-testid="stAppViewContainer"],
+    [data-testid="stHeader"] {
+        background-color: #0e1117 !important;
+        color: #fafafa !important;
+    }
+
+    /* Textos */
+    .stApp h1, .stApp h2, .stApp h3,
+    .stApp h4, .stApp h5, .stApp h6,
+    .stApp label,
+    .stApp p,
+    [data-testid="stMarkdownContainer"],
+    [data-testid="stCaptionContainer"],
+    [data-testid="stMetricLabel"],
+    [data-testid="stMetricValue"] {
+        color: #fafafa !important;
+    }
+
+    /* Fundo das divs / elementos de apoio */
+    [data-testid="stSidebar"],
+    [data-testid="stExpander"],
+    [data-testid="stFileUploaderDropzone"],
+    [data-testid="stTextInput"] input,
+    [data-testid="stMultiSelect"] > div,
+    [data-testid="stSelectbox"] > div > div,
+    [data-testid="stNumberInput"] input,
+    [data-testid="stDateInput"] input,
+    [data-testid="stBaseButton-secondary"],
+    [data-testid="stBaseButton-secondaryFormSubmit"] {
+        background-color: #262730 !important;
+        color: #fafafa !important;
     }
     </style>
     """,
