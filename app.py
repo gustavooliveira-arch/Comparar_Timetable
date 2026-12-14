@@ -678,6 +678,15 @@ if st.button("Comparar", type="primary"):
 
 compare = st.session_state.get("compare")
 
+def _estilo_fundo_padrao(df):
+    """Fundo #262730 e texto #fafafa nas células do DataFrame."""
+    return df.style.set_properties(
+        **{
+            "background-color": "#262730",
+            "color": "#fafafa",
+        }
+    )
+
 if not compare:
     with st.expander("Prévia das planilhas"):
         left, right = st.columns(2)
@@ -685,7 +694,7 @@ if not compare:
         with left:
             st.subheader("Antigo")
             st.dataframe(
-                df_old.head(65),
+                _estilo_fundo_padrao(df_old.head(65)),
                 use_container_width=True,
                 hide_index=True,
                 column_config=_config_colunas_centralizadas(df_old),
@@ -694,12 +703,11 @@ if not compare:
         with right:
             st.subheader("Novo")
             st.dataframe(
-                df_new.head(65),
+                _estilo_fundo_padrao(df_new.head(65)),
                 use_container_width=True,
                 hide_index=True,
                 column_config=_config_colunas_centralizadas(df_new),
             )
-
     st.stop()
 
 # ============================================================
