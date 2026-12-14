@@ -99,6 +99,18 @@ st.markdown(
         background-color: #262730 !important;
         color: #fafafa !important;
     }
+    
+   /* Cabeçalho das tabelas */
+   [data-testid="stDataFrame"] thead tr th {
+     background-color: #262730 !important;
+     color: #fafafa !important;
+    }
+    
+    /* Fundo do corpo das tabelas */
+   [data-testid="stDataFrame"] tbody tr td {
+     background-color: #0e1117 !important;
+     color: #fafafa !important;
+    } 
     </style>
     """,
     unsafe_allow_html=True,
