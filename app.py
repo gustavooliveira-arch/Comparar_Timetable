@@ -227,7 +227,7 @@ st.success(
 # ============================================================
 
 # Cor base das células das tabelas de prévia (fundo e texto).
-CSS_BASE = "background-color: #262730; color: #fafafa;"
+CSS_BASE = "background-color: #0e1117; color: #fafafa;"
 
 
 def normalize_column_name(name):
@@ -249,10 +249,10 @@ def destacar_diferencas_novo(df, result, kinds=None):
     Destaca diferenças somente no arquivo NOVO.
 
     Cores:
-        Base     = #262730 (células sem diferença)
-        Amarelo  = célula alterada
-        Verde    = célula adicionada / linha nova
-        Vermelho = célula removida / linha excluída (alinhada)
+    Base     = #0e1117 (células sem diferença)
+    Amarelo  = célula alterada
+    Verde    = célula adicionada / linha nova
+    Vermelho = célula removida / linha excluída (alinhada)
     """
     df_view = df.copy()
 
