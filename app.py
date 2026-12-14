@@ -24,9 +24,16 @@ from export import (
 from cenario import build_cenario_excel, _linhas_alteradas
 
 import streamlit as st
+from pathlib import Path
+
+st.write("Diretório atual:", Path.cwd())
+
+config_path = Path(".streamlit/config.toml")
+
+st.write("Config existe:", config_path.exists())
 
 st.write(
-    "Cabeçalho configurado:",
+    "Cor do cabeçalho:",
     st.get_option("theme.dataframeHeaderBackgroundColor")
 )
 
