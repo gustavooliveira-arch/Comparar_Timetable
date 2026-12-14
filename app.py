@@ -226,9 +226,22 @@ st.success(
 # UTILITÁRIOS
 # ============================================================
 
+# Cor base das células das tabelas de prévia (fundo e texto).
+CSS_BASE = "background-color: #262730; color: #fafafa;"
+
 
 def normalize_column_name(name):
     return str(name).strip().casefold()
+
+
+def _estilo_fundo_padrao(df):
+    """Fundo #262730 e texto #fafafa em todas as células do DataFrame."""
+    return df.style.set_properties(
+        **{
+            "background-color": "#262730",
+            "color": "#fafafa",
+        }
+    )
 
 
 def destacar_diferencas_novo(df, result, kinds=None):
@@ -236,14 +249,17 @@ def destacar_diferencas_novo(df, result, kinds=None):
     Destaca diferenças somente no arquivo NOVO.
 
     Cores:
-        Amarelo = célula alterada
-        Verde   = célula adicionada / linha nova
+        Base     = #262730 (células sem diferença)
+        Amarelo  = célula alterada
+        Verde    = célula adicionada / linha nova
         Vermelho = célula removida / linha excluída (alinhada)
     """
     df_view = df.copy()
 
+    # Todas as células começam com a cor base; os destaques
+    # abaixo sobrescrevem só as células que mudaram.
     estilos = pd.DataFrame(
-        "",
+        CSS_BASE,
         index=df_view.index,
         columns=df_view.columns,
     )
@@ -678,15 +694,6 @@ if st.button("Comparar", type="primary"):
 
 compare = st.session_state.get("compare")
 
-def _estilo_fundo_padrao(df):
-    """Fundo #262730 e texto #fafafa nas células do DataFrame."""
-    return df.style.set_properties(
-        **{
-            "background-color": "#262730",
-            "color": "#fafafa",
-        }
-    )
-
 if not compare:
     with st.expander("Prévia das planilhas"):
         left, right = st.columns(2)
@@ -708,6 +715,7 @@ if not compare:
                 hide_index=True,
                 column_config=_config_colunas_centralizadas(df_new),
             )
+
     st.stop()
 
 # ============================================================
@@ -1049,13 +1057,13 @@ with tab_prev:
     left, right = st.columns(2, gap="small")
 
     # =========================================
-    # ARQUIVO ANTIGO — SEM DESTAQUE
+    # ARQUIVO ANTIGO — SEM DESTAQUE (fundo #262730)
     # =========================================
     with left:
         st.subheader("Antigo")
 
         st.dataframe(
-            old_f,
+            _estilo_fundo_padrao(old_f),
             use_container_width=True,
             hide_index=True,
             key="preview_old",
@@ -1073,7 +1081,7 @@ with tab_prev:
         )
 
     # =========================================
-    # ARQUIVO NOVO — COM DESTAQUE
+    # ARQUIVO NOVO — COM DESTAQUE (base #262730)
     # =========================================
     with right:
         st.subheader("Novo")
