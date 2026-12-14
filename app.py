@@ -235,10 +235,10 @@ def normalize_column_name(name):
 
 
 def _estilo_fundo_padrao(df):
-    """Fundo #262730 e texto #fafafa em todas as células do DataFrame."""
+    """Fundo #0e1117 e texto #fafafa em todas as células do DataFrame."""
     return df.style.set_properties(
         **{
-            "background-color": "#262730",
+            "background-color": "#0e1117",
             "color": "#fafafa",
         }
     )
