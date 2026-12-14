@@ -72,9 +72,13 @@ st.markdown(
         color: #fafafa !important;
     }
 
-    /* Textos */
+    /* Centraliza todos os títulos e cabeçalhos de seção */
     .stApp h1, .stApp h2, .stApp h3,
-    .stApp h4, .stApp h5, .stApp h6,
+    .stApp h4, .stApp h5, .stApp h6 {
+        text-align: center !important;
+    }
+
+    /* Textos */
     .stApp label,
     .stApp p,
     [data-testid="stMarkdownContainer"],
@@ -98,29 +102,107 @@ st.markdown(
         background-color: #262730 !important;
         color: #fafafa !important;
     }
-    
-   /* Cabeçalho das tabelas */
-   [data-testid="stDataFrame"] thead tr th {
-     background-color: #262730 !important;
-     color: #fafafa !important;
+
+   /* Centralizar cabeçalhos dos DataFrames */
+    [data-testid="stDataFrame"] [role="columnheader"] {
+        display: flex !important;
+        justify-content: center !important;
+        align-items: center !important;
+        text-align: center !important;
     }
     
+    /* Centralizar o texto dentro dos cabeçalhos */
+    [data-testid="stDataFrame"] [role="columnheader"] div {
+        justify-content: center !important;
+        text-align: center !important;
+        width: 100% !important;
+    }
+
     /* Fundo do corpo das tabelas */
    [data-testid="stDataFrame"] tbody tr td {
      background-color: #0e1117 !important;
      color: #fafafa !important;
     } 
+
+    /* ======================================================
+       BOTÃO COMPARAR — cor #3275fa
+       (restrito à key "btn_comparar" para não afetar os
+       demais botões primários)
+       ====================================================== */
+
+    .st-key-btn_comparar button {
+        background-color: #3275fa !important;
+        border-color: #3275fa !important;
+        color: #ffffff !important;
+    }
+
+    .st-key-btn_comparar button:hover,
+    .st-key-btn_comparar button:focus:not(:active) {
+        background-color: #2a64d6 !important;
+        border-color: #2a64d6 !important;
+        color: #ffffff !important;
+    }
+
+    .st-key-btn_comparar button:active {
+        background-color: #2255b8 !important;
+        border-color: #2255b8 !important;
+        color: #ffffff !important;
+    }
+
+    /* Abas do resultado: botões vermelhos com cantos arredondados */
+        [data-testid="stTabs"] [data-testid="stTab"] {
+        flex: 1 1 0 !important;             /* divide a largura por igual */
+        display: flex !important;
+        justify-content: center !important; /* centro horizontal */
+        align-items: center !important;     /* centro vertical */
+        height: 2.75rem !important;
+        padding: 0 1.15rem !important;
+        background-color: #e53935 !important;
+        border: none !important;
+        border-radius: 8px !important;      /* antes era 25px */
+    }
+
+    [data-testid="stTabs"] [data-testid="stTab"] p {
+        color: #ffffff !important;
+        margin: 0 !important;
+        line-height: 1 !important;
+    }
+
+    /* Remove a linha cinza e o sublinhado da aba selecionada */
+    [data-testid="stTabs"] [role="tablist"]::after,
+    [data-testid="stTabs"] .react-aria-SelectionIndicator,
+    [data-testid="stTabs"] [data-baseweb="tab-highlight"],
+    [data-testid="stTabs"] [data-baseweb="tab-border"] {
+        display: none !important;
+    }
+
+    [data-testid="stTabs"] [data-testid="stTab"] {
+        background-color: #e53935 !important;
+        border: none !important;
+        border-radius: 12px !important;
+        padding: 0 1.15rem !important;
+    }
+
+    [data-testid="stTabs"] [data-testid="stTab"] p {
+        color: #ffffff !important;
+    }
+
+    [data-testid="stTabs"] [data-testid="stTab"]:hover {
+        background-color: #c62828 !important;
+    }
+
+    [data-testid="stTabs"] [data-testid="stTab"][aria-selected="true"] {
+        background-color: #b71c1c !important;
+        
+    }
+
     </style>
     """,
     unsafe_allow_html=True,
 )
 
 st.title("Comparar TIMETABLE")
-
-st.caption(
-    "Envie dois arquivos Excel e veja o que mudou na aba TIMETABLE."
-)
-
+st.write("")
 # ============================================================
 # UPLOAD DOS ARQUIVOS
 # ============================================================
@@ -145,10 +227,7 @@ with col_new:
 # ABA
 # ============================================================
 
-sheet = st.text_input(
-    "Nome da aba",
-    value=SHEET_NAME,
-)
+sheet = SHEET_NAME
 
 # ============================================================
 # VERIFICAÇÃO DOS UPLOADS
@@ -156,9 +235,23 @@ sheet = st.text_input(
 
 if not file_old or not file_new:
     st.session_state.pop("compare", None)
-    st.info("Faça o upload dos dois arquivos para começar.")
     st.stop()
 
+arquivos_atuais = (file_old.file_id, file_new.file_id)
+
+if st.session_state.get("arquivos_ids") != arquivos_atuais:
+    for chave in (
+        "compare",
+        "cenario_bytes",
+        "cenario_error",
+        "preview_old",
+        "preview_new",
+        "_excel_cache_key",
+        "_style_cache_key",
+    ):
+        st.session_state.pop(chave, None)
+
+    st.session_state.arquivos_ids = arquivos_atuais
 # ============================================================
 # CARREGAMENTO (com cache)
 #
@@ -225,10 +318,10 @@ except Exception as exc:
 # ============================================================
 
 st.success(
-    f"Arquivo antigo: "
+    f"Arquivo Antigo: "
     f"{len(df_old)} linhas × "
     f"{len(df_old.columns)} colunas  ·  "
-    f"Arquivo novo: "
+    f"Arquivo Novo: "
     f"{len(df_new)} linhas × "
     f"{len(df_new.columns)} colunas"
 )
@@ -335,9 +428,9 @@ def destacar_diferencas_novo(df, result, kinds=None):
                     estilos.loc[linha, coluna] = css_removido
     else:
         for _, _, new_idx in (
-            (k, o, n)
-            for k, o, n in result.alignment
-            if k == "added" and n is not None
+                (k, o, n)
+                for k, o, n in result.alignment
+                if k == "added" and n is not None
         ):
             if new_idx in df_view.index:
                 for coluna in df_view.columns:
@@ -449,11 +542,11 @@ def _celulas_do_widget(chave_widget):
 
 
 def _sincronizar_selecao_previa(
-    origem_key,
-    destino_key,
-    origem,
-    destino,
-    col_map=None,
+        origem_key,
+        destino_key,
+        origem,
+        destino,
+        col_map=None,
 ):
     celulas = _celulas_do_widget(origem_key)
 
@@ -478,29 +571,30 @@ def _sincronizar_selecao_previa(
 
 
 def _config_colunas_centralizadas(df, largura=None):
-    """Configuração de colunas do st.dataframe com texto centralizado.
-
-    Gera uma entrada por coluna do DataFrame. Se `largura` for
-    informada, também fixa a largura (em pixels) de cada coluna.
-
-    Requer uma versão recente do Streamlit (suporte a `alignment`
-    em `column_config`). Em versões antigas a chave é ignorada.
-    """
+    """Centraliza as células e, de forma aproximada, os títulos."""
     config = {}
 
     for coluna in df.columns:
-        item = {"alignment": "center"}
-        if largura is not None:
-            item["width"] = largura
-        config[coluna] = item
+        nome = str(coluna)
+        px_titulo = sum(8.5 if c.isupper() else 6.5 for c in nome)
+        px_coluna = largura or max(150, int(px_titulo) + 32)
+
+        # Cada espaço não separável ocupa cerca de 2,8 px
+        recuo = max(0, int(((px_coluna - px_titulo) / 2 - 8) / 2.8))
+
+        config[coluna] = {
+            "label": "\u00a0" * recuo + nome,
+            "width": px_coluna,
+            "alignment": "center",
+        }
 
     return config
 
 
 def filter_aligned_preview(
-    old_df: pd.DataFrame,
-    new_df: pd.DataFrame,
-    key_prefix: str = "previa",
+        old_df: pd.DataFrame,
+        new_df: pd.DataFrame,
+        key_prefix: str = "previa",
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series]:
     """
     UI de filtragem por coluna (estilo Excel) aplicada de forma
@@ -525,12 +619,16 @@ def filter_aligned_preview(
             )
 
         with col_btn:
-            st.write("")  # alinhamento visual
+            st.markdown(
+                "<div style='height: 27px;'></div>",
+                unsafe_allow_html=True
+            )
             if st.button(
-                "Limpar filtros",
-                key=f"{key_prefix}_clear",
-                use_container_width=True,
+                    "Limpar filtros",
+                    key=f"{key_prefix}_clear",
+                    use_container_width=True,
             ):
+                # Sua lógica para limpar os filtros
                 # Limpa as chaves de filtro
                 for c in cols:
                     for suffix in ("_cat", "_num", "_txt", "_date"):
@@ -554,8 +652,8 @@ def filter_aligned_preview(
 
                 # Categorical / poucos valores únicos
                 if (
-                    is_categorical_dtype(series)
-                    or series.nunique(dropna=True) < 25
+                        is_categorical_dtype(series)
+                        or series.nunique(dropna=True) < 25
                 ):
                     uniques = series.dropna().unique().tolist()
                     try:
@@ -603,8 +701,8 @@ def filter_aligned_preview(
                             label_visibility="collapsed",
                         )
                         mask &= (
-                            series.between(user_num[0], user_num[1])
-                            | series.isna()
+                                series.between(user_num[0], user_num[1])
+                                | series.isna()
                         )
 
                 # Data
@@ -621,14 +719,14 @@ def filter_aligned_preview(
                             label_visibility="collapsed",
                         )
                         if (
-                            isinstance(user_date, (list, tuple))
-                            and len(user_date) == 2
+                                isinstance(user_date, (list, tuple))
+                                and len(user_date) == 2
                         ):
                             start, end = user_date
                             mask &= (
-                                (series.dt.date >= start)
-                                & (series.dt.date <= end)
-                            ) | series.isna()
+                                            (series.dt.date >= start)
+                                            & (series.dt.date <= end)
+                                    ) | series.isna()
 
                 # Texto (padrão)
                 else:
@@ -661,44 +759,48 @@ def filter_aligned_preview(
 # COMPARAR
 # ============================================================
 
-if st.button("Comparar", type="primary"):
-    try:
-        result = compare_positional(
-            df_old,
-            df_new,
+# Botão Comparar + botões de download lado a lado.
+#
+# Container horizontal: cada botão ocupa só a largura do próprio texto
+# e o espaço entre eles é sempre o mesmo (`gap`). Antes, com colunas
+# proporcionais, o espaço variava conforme a largura de cada coluna.
+#
+# Os downloads são adicionados a este mesmo container mais abaixo
+# (depois que os Excels são gerados), logo à direita do "Comparar".
+barra_botoes = st.container(horizontal=True, gap="small")
+
+# O botão "Comparar" só aparece enquanto não houver um resultado
+if "compare" not in st.session_state:
+    with barra_botoes:
+        comparar_clicado = st.button(
+            "Comparar",
+            type="primary",
+            key="btn_comparar",
         )
-    except Exception as exc:
-        st.error(f"Erro ao comparar os arquivos: {exc}")
-        st.stop()
 
-    # Volta para o início do arquivo antigo
-    file_old.seek(0)
+    if comparar_clicado:
+        try:
+            result = compare_positional(df_old, df_new)
+        except Exception as exc:
+            st.error(f"Erro ao comparar os arquivos: {exc}")
+            st.stop()
 
-    # Versão da comparação: usada como chave de cache para não
-    # regerar os Excels/estilos em reruns que não mudam o resultado
-    # (zoom, seleção de célula, gerar cenário etc.).
-    st.session_state.compare_version = (
-        st.session_state.get("compare_version", 0) + 1
-    )
+        # Versão da comparação: usada como chave de cache dos Excels/estilos
+        st.session_state.compare_version = (
+            st.session_state.get("compare_version", 0) + 1
+        )
 
-    st.session_state.compare = {
-        "result": result,
-        "old_bytes": file_old.getvalue(),
-        "sheet": sheet,
-        # Mapas de coluna pré-calculados (O(1) por clique na prévia).
-        "col_old_to_new": _montar_mapa_colunas(df_old, df_new),
-        "col_new_to_old": _montar_mapa_colunas(df_new, df_old),
-        "version": st.session_state.compare_version,
-    }
+        st.session_state.compare = {
+            "result": result,
+            "old_bytes": file_old.getvalue(),
+            "sheet": sheet,
+            "col_old_to_new": _montar_mapa_colunas(df_old, df_new),
+            "col_new_to_old": _montar_mapa_colunas(df_new, df_old),
+            "version": st.session_state.compare_version,
+        }
 
-    st.session_state.pop("preview_old", None)
-    st.session_state.pop("preview_new", None)
-
-    # Invalida os caches de Excel/estilo da comparação anterior
-    st.session_state.pop("_excel_cache_key", None)
-    st.session_state.pop("_style_cache_key", None)
-
-
+        # Recarrega a página já sem o botão "Comparar"
+        st.rerun()
 # ============================================================
 # RESULTADO DA COMPARAÇÃO
 # ============================================================
@@ -713,7 +815,7 @@ if not compare:
             st.subheader("Antigo")
             st.dataframe(
                 _estilo_fundo_padrao(df_old.head(65)),
-                use_container_width=True,
+                width="content",
                 hide_index=True,
                 column_config=_config_colunas_centralizadas(df_old),
             )
@@ -722,7 +824,7 @@ if not compare:
             st.subheader("Novo")
             st.dataframe(
                 _estilo_fundo_padrao(df_new.head(65)),
-                use_container_width=True,
+                width="content",
                 hide_index=True,
                 column_config=_config_colunas_centralizadas(df_new),
             )
@@ -736,58 +838,71 @@ if not compare:
 result = compare["result"]
 
 # ============================================================
-# COLUNAS QUE EXISTEM APENAS EM UM ARQUIVO
+# MÉTRICAS
 # ============================================================
 
-if result.extra_columns_old or result.extra_columns_new:
-    st.subheader("Colunas diferentes entre os arquivos")
+metricas = [
+    ("Células Alteradas", len(result.modified), "#ffb84f"),
+    ("Linhas Adicionadas", len(result.added_rows), "#4ac58a"),
+    ("Linhas Removidas", len(result.removed_rows), "#d83c61"),
+]
 
-    column_rows = []
+c1, c2, c3 = st.columns(3, gap="medium")
 
-    for column in result.extra_columns_old:
-        column_rows.append(
-            {
-                "Coluna": column.name,
-                "Arquivo": "Antigo",
-                "Visibilidade": column.visibility,
-            }
+for coluna, (titulo, valor, cor) in zip((c1, c2, c3), metricas):
+    with coluna:
+        st.markdown(
+            f'''
+            <div style="
+                background-color: #262730;
+                border: 1px solid #3a3b45;
+                border-top: 4px solid {cor};
+                border-radius: 12px;
+                padding: 22px 16px;
+                min-height: 125px;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                text-align: center;
+                box-sizing: border-box;
+            ">
+                <div style="
+                    color: #FAFAFA;
+                    font-size: 15px;
+                    font-weight: 600;
+                    margin-bottom: 10px;
+                    text-align: center;
+                    width: 100%;
+                ">{titulo}</div>
+                <div style="
+                    color: #FAFAFA;
+                    font-size: 32px;
+                    font-weight: 700;
+                    line-height: 1.2;
+                    text-align: center;
+                    width: 100%;
+                ">{valor:,}</div>
+            </div>
+            ''',
+            unsafe_allow_html=True,
         )
 
-    for column in result.extra_columns_new:
-        column_rows.append(
-            {
-                "Coluna": column.name,
-                "Arquivo": "Novo",
-                "Visibilidade": column.visibility,
-            }
-        )
-
-    if column_rows:
-        df_columns = pd.DataFrame(column_rows)
-        st.dataframe(
-            df_columns,
-            use_container_width=True,
-            hide_index=True,
-            column_config=_config_colunas_centralizadas(df_columns),
-        )
+    # Espaçamento entre os cards e a tabela
+    st.markdown(
+        "<div style='height: 15px;'></div>",
+        unsafe_allow_html=True,
+    )
 
 # ============================================================
 # NENHUMA ALTERAÇÃO
 # ============================================================
 
-if not result.has_changes:
+if not result.has_changes and not (
+        result.extra_columns_old or result.extra_columns_new
+):
     st.success("Nenhuma diferença encontrada na aba TIMETABLE.")
     st.stop()
-
-# ============================================================
-# MÉTRICAS
-# ============================================================
-
-c1, c2, c3 = st.columns(3)
-
-c1.metric("Células alteradas", len(result.modified))
-c2.metric("Linhas adicionadas", len(result.added_rows))
-c3.metric("Linhas removidas", len(result.removed_rows))
 
 # ============================================================
 # GERAÇÃO DOS EXCELS (com cache por versão da comparação)
@@ -822,9 +937,8 @@ diff_only_bytes = st.session_state.diff_only_bytes
 # DOWNLOAD
 # ============================================================
 
-col_dl1, col_dl2, _spacer = st.columns([1, 2.5, 3], gap="small")
-
-with col_dl1:
+# Botões renderizados ao lado do botão "Comparar" (container criado acima).
+with barra_botoes:
     st.download_button(
         "Baixar Excel atualizado",
         data=xlsx_bytes,
@@ -843,7 +957,6 @@ with col_dl1:
         ),
     )
 
-with col_dl2:
     st.download_button(
         "Baixar apenas alterações",
         data=diff_only_bytes,
@@ -865,11 +978,12 @@ with col_dl2:
 # ABAS DO RESULTADO
 # ============================================================
 
-tab_mod, tab_add, tab_rem, tab_prev = st.tabs(
+tab_mod, tab_add, tab_rem, tab_col, tab_prev = st.tabs(
     [
         "Alterações",
         "Adicionadas",
         "Removidas",
+        "Colunas diferentes",
         "Prévia das planilhas",
     ]
 )
@@ -886,7 +1000,7 @@ with tab_mod:
     else:
         st.dataframe(
             modified,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
             column_config=_config_colunas_centralizadas(modified),
         )
@@ -901,7 +1015,7 @@ with tab_add:
     else:
         st.dataframe(
             result.added_rows,
-            use_container_width=True,
+            width="content",
             hide_index=True,
             column_config=_config_colunas_centralizadas(result.added_rows),
         )
@@ -916,10 +1030,49 @@ with tab_rem:
     else:
         st.dataframe(
             result.removed_rows,
-            use_container_width=True,
+            width="content",
             hide_index=True,
             column_config=_config_colunas_centralizadas(result.removed_rows),
         )
+
+# ============================================================
+# COLUNAS DIFERENTES
+# ============================================================
+
+with tab_col:
+    if not result.extra_columns_old and not result.extra_columns_new:
+        st.success("Não existem colunas diferentes entre os arquivos.")
+
+    else:
+        column_rows = []
+
+        for column in result.extra_columns_old:
+            column_rows.append(
+                {
+                    "Coluna": column.name,
+                    "Arquivo": "Antigo",
+                    "Visibilidade": column.visibility,
+                }
+            )
+
+        for column in result.extra_columns_new:
+            column_rows.append(
+                {
+                    "Coluna": column.name,
+                    "Arquivo": "Novo",
+                    "Visibilidade": column.visibility,
+                }
+            )
+
+        if column_rows:
+            df_columns = pd.DataFrame(column_rows)
+
+            st.dataframe(
+                df_columns,
+                width="stretch",
+                hide_index=True,
+                column_config=_config_colunas_centralizadas(df_columns),
+            )
 
 # ============================================================
 # PRÉVIA
@@ -946,9 +1099,9 @@ with tab_prev:
 
     with z1:
         if st.button(
-            "Diminuir zoom",
-            key="preview_zoom_out",
-            use_container_width=True,
+                "Diminuir zoom",
+                key="preview_zoom_out",
+                use_container_width=True,
         ):
             st.session_state.preview_zoom = max(
                 80, st.session_state.preview_zoom - 10
@@ -956,9 +1109,9 @@ with tab_prev:
 
     with z2:
         if st.button(
-            "Aumentar zoom",
-            key="preview_zoom_in",
-            use_container_width=True,
+                "Aumentar zoom",
+                key="preview_zoom_in",
+                use_container_width=True,
         ):
             st.session_state.preview_zoom = min(
                 180, st.session_state.preview_zoom + 10
@@ -1075,7 +1228,7 @@ with tab_prev:
 
         st.dataframe(
             _estilo_fundo_padrao(old_f),
-            use_container_width=True,
+            width="content",
             hide_index=True,
             key="preview_old",
             on_select=lambda: _sincronizar_selecao_previa(
@@ -1099,7 +1252,7 @@ with tab_prev:
 
         st.dataframe(
             df_new_styled_f,
-            use_container_width=True,
+            width="content",
             hide_index=True,
             key="preview_new",
             on_select=lambda: _sincronizar_selecao_previa(
