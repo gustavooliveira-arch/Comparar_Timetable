@@ -23,6 +23,13 @@ from export import (
 )
 from cenario import build_cenario_excel, _linhas_alteradas
 
+import streamlit as st
+
+st.write(
+    "Cabeçalho configurado:",
+    st.get_option("theme.dataframeHeaderBackgroundColor")
+)
+
 
 # ============================================================
 # CONFIGURAÇÃO
